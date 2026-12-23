@@ -47,7 +47,7 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
-RestartIfNeededByApps=no
+RestartApplications=no
 UninstallDisplayName=ExtManager Companion
 UninstallDisplayIcon={app}\python\pythonw.exe
 

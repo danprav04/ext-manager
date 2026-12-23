@@ -170,7 +170,7 @@ jobs:
         run: rm -f "${KEY_FILE}"
 
       - name: Upload Linux & Extension assets
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: linux-and-ext
           path: release-assets/*
@@ -210,7 +210,7 @@ jobs:
           }
 
       - name: Upload Windows installer assets
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: windows-installers
           path: release-assets-win/*.exe
@@ -221,7 +221,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download build artifacts
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
