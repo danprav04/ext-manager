@@ -52,6 +52,7 @@ flowchart LR
 - **Fail closed.** Missing consent UI → `CONSENT_UI_UNAVAILABLE`; unknown signing key → `SIGNATURE_INVALID`; missing/mismatched SHA-256 → `HASH_MISMATCH`; invalid redirect hop → `REDIRECT_BLOCKED`; unsafe archive entry → `ARCHIVE_UNSAFE`.
 - **Zero shell interpretation.** All subprocess invocations pass explicit argv arrays with `shell=False`. No catalog field anywhere accepts a command string.
 - **Strict shared & mirrored validation.** Rules in `shared/src/validation.ts` are strictly mirrored in `companion/extmanager/validation.py` (rejecting control characters, whitespace, `;`, `\`, `#`, userinfo, non-443 ports, IP literals, and raw/encoded path traversal).
+- **Fixed-target protocol handler (`extmanager://install-manager`).** The custom URI scheme accepts zero query parameters or dynamic targets; any extra arguments or path suffixes are rejected. It reads the pinned Manager Extension ID and `update.xml` URL solely from root/admin-owned `config.json`, prompts the user with a native OS confirmation dialog, and delegates to the constrained `install_manager` privileged helper operation.
 
 ---
 

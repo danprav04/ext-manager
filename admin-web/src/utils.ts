@@ -6,6 +6,7 @@ import {
   CWS_UPDATE_PATH,
   isPlatformWindows,
   isSafeHttpsUrl,
+  isValidExtensionId,
   type AuditAction,
   type AuditTargetType,
   type InstallStrategy,
@@ -255,4 +256,168 @@ export function friendlyAuthError(rawCode: string): string {
 export function shortenMiddle(value: string, head = 8, tail = 6): string {
   if (value.length <= head + tail + 3) return value;
   return `${value.slice(0, head)}…${value.slice(-tail)}`;
+}
+
+/**
+ * Strict fixed-target URI that invokes the local Companion App to install the pinned
+ * Manager Chrome Extension. Never append query parameters or dynamic strings.
+ */
+export const MANAGER_EXTENSION_LAUNCH_URI = 'extmanager://install-manager' as const;
+
+const DEFAULT_MANAGER_EXTENSION_ID = 'afodnennijlgmgbbjfmcbhhgcpcdjmlk';
+const DEFAULT_MANAGER_EXTENSION_VERSION = '0.1.0';
+const DEFAULT_MANAGER_EXTENSION_UPDATE_URL =
+  'https://github.com/danprav04/ext-manager/releases/latest/download/update.xml';
+const DEFAULT_MANAGER_EXTENSION_ZIP_URL =
+  'https://github.com/danprav04/ext-manager/releases/latest/download/extmanager-extension-0.1.0.zip';
+const DEFAULT_MANAGER_EXTENSION_RELEASES_URL =
+  'https://github.com/danprav04/ext-manager/releases/latest';
+const DEFAULT_COMPANION_RELEASES_URL =
+  'https://github.com/danprav04/ext-manager/releases/latest';
+const DEFAULT_SIGNING_PUBKEY =
+  'k20261223:1jS56j1O07Fd7JUxXbBWnrt75o2uSRnUHBr+9KrlccI=';
+
+const SIGNING_PUBKEY_RE = /^[A-Za-z0-9_.-]+:[A-Za-z0-9+/=_-]+$/;
+const SAFE_VERSION_RE = /^[0-9A-Za-z._-]+$/;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
+
+export interface ManagerExtensionConfig {
+  extensionId: string;
+  version: string;
+  updateXmlUrl: string;
+  zipUrl: string;
+  releasesUrl: string;
+  companionReleasesUrl: string;
+  signingPubkey: string;
+}
+
+export function getManagerExtensionConfig(overrideId?: string | null): ManagerExtensionConfig {
+  const env = import.meta.env;
+  const trimmedOverride = overrideId?.trim();
+  const envId = env.VITE_MANAGER_EXTENSION_ID?.trim();
+  const extensionId =
+    trimmedOverride && isValidExtensionId(trimmedOverride)
+      ? trimmedOverride
+      : envId && isValidExtensionId(envId)
+        ? envId
+        : DEFAULT_MANAGER_EXTENSION_ID;
+
+  const envVersion = env.VITE_MANAGER_EXTENSION_VERSION?.trim();
+  const version =
+    envVersion &&
+    envVersion !== '.' &&
+    envVersion !== '..' &&
+    envVersion.length <= 64 &&
+    SAFE_VERSION_RE.test(envVersion)
+      ? envVersion
+      : DEFAULT_MANAGER_EXTENSION_VERSION;
+
+  const envPubkey = env.VITE_SIGNING_PUBKEY?.trim();
+  const signingPubkey =
+    envPubkey && envPubkey.length <= 256 && SIGNING_PUBKEY_RE.test(envPubkey)
+      ? envPubkey
+      : DEFAULT_SIGNING_PUBKEY;
+
+  return {
+    extensionId,
+    version,
+    updateXmlUrl:
+      safeHttpsUrl(env.VITE_MANAGER_EXTENSION_UPDATE_URL) ||
+      DEFAULT_MANAGER_EXTENSION_UPDATE_URL,
+    zipUrl:
+      safeHttpsUrl(env.VITE_MANAGER_EXTENSION_ZIP_URL) ||
+      DEFAULT_MANAGER_EXTENSION_ZIP_URL,
+    releasesUrl:
+      safeHttpsUrl(env.VITE_MANAGER_EXTENSION_RELEASES_URL) ||
+      DEFAULT_MANAGER_EXTENSION_RELEASES_URL,
+    companionReleasesUrl:
+      safeHttpsUrl(env.VITE_COMPANION_RELEASES_URL) ||
+      DEFAULT_COMPANION_RELEASES_URL,
+    signingPubkey,
+  };
+}
+
+function normalizeOriginOrUrl(raw: string): string | null {
+  const safe = safeHttpsUrl(raw);
+  if (!safe || CONTROL_CHAR_RE.test(safe)) return null;
+  try {
+    const parsed = new URL(safe);
+    if (parsed.pathname === '/' && !parsed.search && !parsed.hash) {
+      return parsed.origin;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function quotePosixSingle(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+function quotePowerShellSingle(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+export interface CompanionInstallCommandOptions {
+  extensionId: string;
+  updateXmlUrl: string;
+  signingPubkey: string;
+  apiBaseUrl: string;
+  companionVersion?: string | null;
+}
+
+export function buildCompanionInstallCommand(
+  platform: Platform,
+  opts: CompanionInstallCommandOptions,
+): string | null {
+  const extensionId = opts.extensionId.trim();
+  if (!isValidExtensionId(extensionId)) return null;
+
+  const updateXmlUrl = safeHttpsUrl(opts.updateXmlUrl);
+  if (!updateXmlUrl || CONTROL_CHAR_RE.test(updateXmlUrl)) return null;
+
+  const signingPubkey = opts.signingPubkey.trim();
+  if (signingPubkey.length > 256 || !SIGNING_PUBKEY_RE.test(signingPubkey)) return null;
+
+  const apiBaseUrl = normalizeOriginOrUrl(opts.apiBaseUrl);
+  if (!apiBaseUrl) return null;
+
+  let versionHeader = '';
+  if (
+    opts.companionVersion !== undefined &&
+    opts.companionVersion !== null &&
+    opts.companionVersion !== ''
+  ) {
+    const ver = opts.companionVersion.trim();
+    if (ver === '.' || ver === '..' || ver.length > 64 || !SAFE_VERSION_RE.test(ver)) {
+      return null;
+    }
+    versionHeader = `# Companion v${ver}\n`;
+  }
+
+  if (isPlatformWindows(platform)) {
+    return (
+      `${versionHeader}.\\install_windows.ps1 ` +
+      `-ExtensionId ${quotePowerShellSingle(extensionId)} ` +
+      `-ManagerUpdateUrl ${quotePowerShellSingle(updateXmlUrl)} ` +
+      `-SigningPubkey ${quotePowerShellSingle(signingPubkey)} ` +
+      `-ApiBaseUrl ${quotePowerShellSingle(apiBaseUrl)}`
+    );
+  }
+
+  return (
+    `${versionHeader}./install_linux.sh ` +
+    `--extension-id ${quotePosixSingle(extensionId)} ` +
+    `--manager-update-url ${quotePosixSingle(updateXmlUrl)} ` +
+    `--signing-pubkey ${quotePosixSingle(signingPubkey)} ` +
+    `--api-base-url ${quotePosixSingle(apiBaseUrl)}`
+  );
+}
+
+export function buildCompanionSelfInstallCommand(platform: Platform): string {
+  if (isPlatformWindows(platform)) {
+    return '& "$env:ProgramFiles\\ExtManager\\ext_manager_host.bat" --install-manager';
+  }
+  return '/opt/extmanager/ext_manager_host.sh --install-manager';
 }

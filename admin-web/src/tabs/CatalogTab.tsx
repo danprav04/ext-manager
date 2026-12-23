@@ -92,7 +92,11 @@ function companionFilenameFromUrl(url: string, platform: Platform): string {
   return isPlatformWindows(platform) ? `extmanager-companion-${platform}.zip` : `extmanager-companion-${platform}.tar.gz`;
 }
 
-export function CatalogTab() {
+export interface CatalogTabProps {
+  onOpenInstallExtension?: () => void;
+}
+
+export function CatalogTab({ onOpenInstallExtension }: CatalogTabProps = {}) {
   const [items, setItems] = useState<UserCatalogItem[]>([]);
   const [itemsLoading, setItemsLoading] = useState(true);
   const [itemsError, setItemsError] = useState<string | null>(null);
@@ -234,17 +238,29 @@ export function CatalogTab() {
             </div>
           </div>
 
-          {companion && safeCompanionUrl && (
-            <a
-              href={safeCompanionUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn btn-primary btn-sm self-start md:self-auto"
-            >
-              <DownloadIcon className="w-4 h-4" />
-              <span>Download v{companion.version}</span>
-            </a>
-          )}
+          <div className="flex flex-wrap items-center gap-2 shrink-0 self-start md:self-auto">
+            {onOpenInstallExtension && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={onOpenInstallExtension}
+              >
+                <PuzzleIcon className="w-4 h-4" />
+                <span>Install Extension</span>
+              </button>
+            )}
+            {companion && safeCompanionUrl && (
+              <a
+                href={safeCompanionUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-primary btn-sm"
+              >
+                <DownloadIcon className="w-4 h-4" />
+                <span>Download v{companion.version}</span>
+              </a>
+            )}
+          </div>
         </div>
 
         {companion && (

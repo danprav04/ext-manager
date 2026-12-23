@@ -33,6 +33,9 @@ param(
     [Parameter(ParameterSetName = 'Install', Mandatory = $false)]
     [string]$ApiBaseUrl = '',
 
+    [Parameter(ParameterSetName = 'Install', Mandatory = $false)]
+    [string]$ManagerUpdateUrl = '',
+
     [Parameter(ParameterSetName = 'Uninstall', Mandatory = $true)]
     [switch]$Uninstall
 )
@@ -44,6 +47,8 @@ $HostName = 'com.extmanager.host'
 $InstallDir = Join-Path $env:ProgramFiles 'ExtManager'
 $HkcuKeyPath = "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$HostName"
 $HklmKeyPath = "HKLM:\Software\Google\Chrome\NativeMessagingHosts\$HostName"
+$HkcuProtoKeyPath = 'HKCU:\Software\Classes\extmanager'
+$HklmProtoKeyPath = 'HKLM:\Software\Classes\extmanager'
 
 function Test-IsAdministrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -136,6 +141,9 @@ if (-not (Test-IsAdministrator)) {
         if ($ApiBaseUrl) {
             $cmdParts.Add("-ApiBaseUrl $(Quote-PsSingleLiteral $ApiBaseUrl)")
         }
+        if ($ManagerUpdateUrl) {
+            $cmdParts.Add("-ManagerUpdateUrl $(Quote-PsSingleLiteral $ManagerUpdateUrl)")
+        }
     }
 
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(($cmdParts -join ' ')))
@@ -145,7 +153,7 @@ if (-not (Test-IsAdministrator)) {
 }
 
 if ($Uninstall) {
-    foreach ($key in @($HkcuKeyPath, $HklmKeyPath)) {
+    foreach ($key in @($HkcuKeyPath, $HklmKeyPath, $HkcuProtoKeyPath, $HklmProtoKeyPath)) {
         if (Test-Path -LiteralPath $key) {
             Remove-Item -LiteralPath $key -Recurse -Force
             Write-Output "Removed registry key: $key"
@@ -201,6 +209,40 @@ foreach ($entry in $GithubOwner) {
     }
 }
 
+$NormalizedManagerUpdateUrl = $null
+if ($ManagerUpdateUrl) {
+    $trimmedMgr = $ManagerUpdateUrl.Trim()
+    if ($trimmedMgr -match '[\u0000-\u0020\u007f-\u009f;\\#]' -or $trimmedMgr -match '(?i)(?:^|[/])(?:\.\.|%2e%2e|%2e\.|\.%2e)(?:[/]|$)') {
+        throw "Invalid -ManagerUpdateUrl (forbidden characters or path traversal): $ManagerUpdateUrl"
+    }
+    $mgrUri = [Uri]$trimmedMgr
+    if ($mgrUri.Scheme -ne 'https' -or $mgrUri.UserInfo -or ($mgrUri.Port -ne -1 -and $mgrUri.Port -ne 443)) {
+        throw "Invalid -ManagerUpdateUrl (must be plain HTTPS on port 443): $ManagerUpdateUrl"
+    }
+    $mgrHost = $mgrUri.DnsSafeHost.ToLowerInvariant()
+    $allowedHosts = @('github.com', 'raw.githubusercontent.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com')
+    $isCws = ($mgrHost -eq 'clients2.google.com' -and $mgrUri.AbsolutePath -eq '/service/update2/crx')
+    $isGhPages = ($mgrHost -match '^[a-z0-9](?:[a-z0-9-]{0,38})\.github\.io$')
+    $isR2 = ($null -ne $NormalizedR2 -and $mgrHost -eq $NormalizedR2)
+    $isAllowedHost = $allowedHosts.Contains($mgrHost) -or $isCws -or $isGhPages -or $isR2
+    if (-not $isAllowedHost) {
+        throw "Invalid -ManagerUpdateUrl host: $mgrHost"
+    }
+    if ($NormalizedOwners.Count -gt 0 -and ($mgrHost -eq 'github.com' -or $mgrHost -eq 'raw.githubusercontent.com')) {
+        $firstSeg = ($mgrUri.AbsolutePath.TrimStart('/') -split '/')[0].ToLowerInvariant()
+        if (-not $NormalizedOwners.Contains($firstSeg)) {
+            throw "ManagerUpdateUrl GitHub owner '$firstSeg' is not in -GithubOwner allowlist"
+        }
+    }
+    if ($NormalizedOwners.Count -gt 0 -and $isGhPages) {
+        $pagesOwner = ($mgrHost -split '\.')[0].ToLowerInvariant()
+        if (-not $NormalizedOwners.Contains($pagesOwner)) {
+            throw "ManagerUpdateUrl GitHub Pages owner '$pagesOwner' is not in -GithubOwner allowlist"
+        }
+    }
+    $NormalizedManagerUpdateUrl = $trimmedMgr
+}
+
 $PythonExe = Find-Python38Plus
 if ($PythonExe -match '["\r\n\0%!&|^<>]' -or $InstallDir -match '["\r\n\0%!&|^<>]') {
     throw 'Python or install path contains unsupported batch metacharacters.'
@@ -244,6 +286,8 @@ $ConfigObj = [ordered]@{
     api_base_url          = $NormalizedApi
     browser               = 'chrome'
     helper_path           = (Join-Path $InstallDir 'policy_helper.py')
+    manager_extension_id  = $ExtensionId
+    manager_update_url    = $NormalizedManagerUpdateUrl
 }
 $ConfigJson = ConvertTo-Json -InputObject $ConfigObj -Depth 4
 Write-Utf8NoBom -Path (Join-Path $InstallDir 'config.json') -Content ($ConfigJson + "`r`n")
@@ -269,8 +313,20 @@ foreach ($key in @($HklmKeyPath, $HkcuKeyPath)) {
     Set-ItemProperty -Path $key -Name '(Default)' -Value $ManifestPath
 }
 
+# Register fixed-target extmanager:// URL protocol handler (invokes python directly, NEVER cmd.exe/.bat).
+$ProtoCommand = "`"$PythonExe`" -I `"$HostPyPath`" --handle-uri `"%1`""
+foreach ($protoKey in @($HklmProtoKeyPath, $HkcuProtoKeyPath)) {
+    New-Item -Path $protoKey -Force | Out-Null
+    Set-ItemProperty -Path $protoKey -Name '(Default)' -Value 'URL:ExtManager Companion Protocol'
+    Set-ItemProperty -Path $protoKey -Name 'URL Protocol' -Value ''
+    $cmdKey = Join-Path $protoKey 'shell\open\command'
+    New-Item -Path $cmdKey -Force | Out-Null
+    Set-ItemProperty -Path $cmdKey -Name '(Default)' -Value $ProtoCommand
+}
+
 Write-Output "Installed ExtManager companion v2 to $InstallDir"
 Write-Output "Using Python: $PythonExe"
 Write-Output "Registered $HklmKeyPath and $HkcuKeyPath -> $ManifestPath"
+Write-Output "Registered extmanager:// protocol handler -> $ProtoCommand"
 Write-Output 'Reload policies at chrome://policy after installing an extension.'
 Write-Output 'IMPORTANT: On Windows, Chrome only honours non-Web-Store ExtensionInstallForcelist entries on domain-joined, Azure AD-joined, or CBCM-enrolled devices (CWS unlisted URLs work everywhere).'

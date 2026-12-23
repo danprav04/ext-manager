@@ -8,10 +8,14 @@ import {
   setUnauthorizedHandler,
 } from './api';
 import {
+  MANAGER_EXTENSION_LAUNCH_URI,
+  buildCompanionInstallCommand,
+  buildCompanionSelfInstallCommand,
   buildPackageManagerCommand,
   buildVerifyCommand,
   formatBytes,
   friendlyAuthError,
+  getManagerExtensionConfig,
   safeHttpsUrl,
 } from './utils';
 
@@ -251,5 +255,122 @@ describe('utils', () => {
     expect(formatBytes(2048)).toBe('2.0 KB');
     expect(formatBytes(5 * 1024 * 1024)).toBe('5.0 MB');
     expect(formatBytes(null)).toBe('—');
+  });
+
+  it('pins MANAGER_EXTENSION_LAUNCH_URI with no parameters', () => {
+    expect(MANAGER_EXTENSION_LAUNCH_URI).toBe('extmanager://install-manager');
+    expect(MANAGER_EXTENSION_LAUNCH_URI).not.toContain('?');
+    expect(MANAGER_EXTENSION_LAUNCH_URI).not.toContain('#');
+  });
+
+  it('resolves manager extension config with validated override and safe defaults', () => {
+    const def = getManagerExtensionConfig();
+    expect(def.extensionId).toBe('afodnennijlgmgbbjfmcbhhgcpcdjmlk');
+    expect(def.version).toBe('0.1.0');
+    expect(def.updateXmlUrl).toBe(
+      'https://github.com/danprav04/ext-manager/releases/latest/download/update.xml',
+    );
+    expect(def.zipUrl).toBe(
+      'https://github.com/danprav04/ext-manager/releases/latest/download/extmanager-extension-0.1.0.zip',
+    );
+    expect(def.releasesUrl).toBe('https://github.com/danprav04/ext-manager/releases/latest');
+    expect(def.companionReleasesUrl).toBe('https://github.com/danprav04/ext-manager/releases/latest');
+    expect(def.signingPubkey).toBe('k20261223:1jS56j1O07Fd7JUxXbBWnrt75o2uSRnUHBr+9KrlccI=');
+
+    const validOverride = 'abcdefghijklmnopabcdefghijklmnop';
+    expect(getManagerExtensionConfig(validOverride).extensionId).toBe(validOverride);
+    expect(getManagerExtensionConfig('INVALID_ID').extensionId).toBe(
+      'afodnennijlgmgbbjfmcbhhgcpcdjmlk',
+    );
+    expect(getManagerExtensionConfig('a'.repeat(32)).extensionId).toBe('a'.repeat(32));
+    expect(getManagerExtensionConfig('z'.repeat(32)).extensionId).toBe(
+      'afodnennijlgmgbbjfmcbhhgcpcdjmlk',
+    );
+  });
+
+  it('builds self-install CLI fallback commands for Windows and Linux', () => {
+    expect(buildCompanionSelfInstallCommand('win-x64')).toBe(
+      '& "$env:ProgramFiles\\ExtManager\\ext_manager_host.bat" --install-manager',
+    );
+    expect(buildCompanionSelfInstallCommand('win-arm64')).toBe(
+      '& "$env:ProgramFiles\\ExtManager\\ext_manager_host.bat" --install-manager',
+    );
+    expect(buildCompanionSelfInstallCommand('linux-x64')).toBe(
+      '/opt/extmanager/ext_manager_host.sh --install-manager',
+    );
+    expect(buildCompanionSelfInstallCommand('linux-arm64')).toBe(
+      '/opt/extmanager/ext_manager_host.sh --install-manager',
+    );
+  });
+
+  it('builds safely quoted companion install commands and rejects unsafe inputs', () => {
+    const validOpts = {
+      extensionId: 'afodnennijlgmgbbjfmcbhhgcpcdjmlk',
+      updateXmlUrl: 'https://github.com/danprav04/ext-manager/releases/latest/download/update.xml',
+      signingPubkey: 'k20261223:1jS56j1O07Fd7JUxXbBWnrt75o2uSRnUHBr+9KrlccI=',
+      apiBaseUrl: 'https://portal.example.com',
+      companionVersion: '2.1.0',
+    };
+
+    const winCmd = buildCompanionInstallCommand('win-x64', validOpts);
+    expect(winCmd).toContain('# Companion v2.1.0\n');
+    expect(winCmd).toContain("-ExtensionId 'afodnennijlgmgbbjfmcbhhgcpcdjmlk'");
+    expect(winCmd).toContain(
+      "-ManagerUpdateUrl 'https://github.com/danprav04/ext-manager/releases/latest/download/update.xml'",
+    );
+    expect(winCmd).toContain(
+      "-SigningPubkey 'k20261223:1jS56j1O07Fd7JUxXbBWnrt75o2uSRnUHBr+9KrlccI='",
+    );
+    expect(winCmd).toContain("-ApiBaseUrl 'https://portal.example.com'");
+
+    const linuxCmd = buildCompanionInstallCommand('linux-x64', validOpts);
+    expect(linuxCmd).toContain('# Companion v2.1.0\n');
+    expect(linuxCmd).toContain("--extension-id 'afodnennijlgmgbbjfmcbhhgcpcdjmlk'");
+    expect(linuxCmd).toContain(
+      "--manager-update-url 'https://github.com/danprav04/ext-manager/releases/latest/download/update.xml'",
+    );
+    expect(linuxCmd).toContain(
+      "--signing-pubkey 'k20261223:1jS56j1O07Fd7JUxXbBWnrt75o2uSRnUHBr+9KrlccI='",
+    );
+    expect(linuxCmd).toContain("--api-base-url 'https://portal.example.com'");
+
+    // Without companionVersion -> single-line command
+    expect(
+      buildCompanionInstallCommand('linux-arm64', { ...validOpts, companionVersion: null }),
+    ).not.toContain('\n');
+
+    // Escapes single quotes safely inside URLs
+    const quoteUrl = "https://github.com/org/repo/releases/download/v1/a'b/update.xml";
+    expect(
+      buildCompanionInstallCommand('win-x64', { ...validOpts, updateXmlUrl: quoteUrl }),
+    ).toContain("-ManagerUpdateUrl 'https://github.com/org/repo/releases/download/v1/a''b/update.xml'");
+    expect(
+      buildCompanionInstallCommand('linux-x64', { ...validOpts, updateXmlUrl: quoteUrl }),
+    ).toContain(
+      "--manager-update-url 'https://github.com/org/repo/releases/download/v1/a'\\''b/update.xml'",
+    );
+
+    // Rejects invalid / unsafe inputs
+    expect(
+      buildCompanionInstallCommand('linux-x64', { ...validOpts, extensionId: 'bad;id' }),
+    ).toBeNull();
+    expect(
+      buildCompanionInstallCommand('linux-x64', { ...validOpts, updateXmlUrl: 'http://example.com/u.xml' }),
+    ).toBeNull();
+    expect(
+      buildCompanionInstallCommand('win-x64', { ...validOpts, apiBaseUrl: 'javascript:alert(1)' }),
+    ).toBeNull();
+    expect(
+      buildCompanionInstallCommand('win-x64', { ...validOpts, apiBaseUrl: 'http://localhost:5173' }),
+    ).toBeNull();
+    expect(
+      buildCompanionInstallCommand('linux-x64', { ...validOpts, signingPubkey: 'k1:$(whoami)' }),
+    ).toBeNull();
+    expect(
+      buildCompanionInstallCommand('linux-x64', { ...validOpts, companionVersion: '2.1.0;id' }),
+    ).toBeNull();
+    expect(
+      buildCompanionInstallCommand('linux-x64', { ...validOpts, companionVersion: '..' }),
+    ).toBeNull();
   });
 });

@@ -16,6 +16,7 @@ from typing import Any, BinaryIO, Callable, Dict, List, Optional, Tuple
 
 from . import __version__
 from .config import (
+    ERROR_TO_EXIT_CODE,
     EXIT_CODE_TO_ERROR,
     EXIT_OK_CHANGED,
     EXIT_OK_UNCHANGED,
@@ -53,7 +54,12 @@ from .protocol import (
 )
 from .state import LockBusyError, StateStore
 from .tickets import TicketError, verify_ticket
-from .validation import compare_versions, is_valid_item_id
+from .validation import (
+    compare_versions,
+    is_allowed_update_url,
+    is_valid_extension_id,
+    is_valid_item_id,
+)
 
 ELEVATION_TIMEOUT_SECONDS = 180
 _VALID_ERROR_CODES = frozenset(EXIT_CODE_TO_ERROR.values())
@@ -285,6 +291,8 @@ class NativeHost:
         signing_keys: Optional[Dict[str, bytes]] = None,
         r2_public_host: Optional[str] = None,
         api_base_url: Optional[str] = None,
+        manager_extension_id: Optional[str] = None,
+        manager_update_url: Optional[str] = None,
         policy_path: Optional[str] = None,
         helper_path: Optional[str] = None,
         python_path: Optional[str] = None,
@@ -317,6 +325,8 @@ class NativeHost:
         cfg_keys: Dict[str, bytes] = {}
         cfg_r2: Optional[str] = None
         cfg_api: Optional[str] = None
+        cfg_mgr_id: Optional[str] = None
+        cfg_mgr_url: Optional[str] = None
         cfg_browser = "chrome"
         cfg_policy_path = LINUX_CHROME_POLICY_PATH
         cfg_helper_path: Optional[str] = None
@@ -332,6 +342,8 @@ class NativeHost:
                 cfg_keys = cfg["signing_keys"]
                 cfg_r2 = cfg["r2_public_host"]
                 cfg_api = cfg["api_base_url"]
+                cfg_mgr_id = cfg.get("manager_extension_id")
+                cfg_mgr_url = cfg.get("manager_update_url")
                 cfg_browser = cfg["browser"]
                 cfg_policy_path = cfg["policy_path"]
                 cfg_helper_path = cfg.get("helper_path")
@@ -344,6 +356,12 @@ class NativeHost:
         self.signing_keys = dict(signing_keys) if signing_keys is not None else cfg_keys
         self.r2_public_host = r2_public_host if r2_public_host is not None else cfg_r2
         self.api_base_url = api_base_url if api_base_url is not None else cfg_api
+        self.manager_extension_id = (
+            manager_extension_id if manager_extension_id is not None else cfg_mgr_id
+        )
+        self.manager_update_url = (
+            manager_update_url if manager_update_url is not None else cfg_mgr_url
+        )
         self.policy_path = policy_path if policy_path is not None else cfg_policy_path
         if helper_path is not None:
             self.helper_path = helper_path
@@ -829,6 +847,8 @@ class NativeHost:
             assert staged_path is not None
             base_cmd.extend(["self-update", staged_path])
             stdin_data = json.dumps(ticket, separators=(",", ":"), ensure_ascii=False)
+        elif op == "install_manager":
+            base_cmd.append("install-manager")
         else:
             return make_error_response("INVALID_REQUEST", "Unsupported helper op")
 
@@ -892,6 +912,8 @@ class NativeHost:
                 payload = {"op": "uninstall_revoked", "extensionId": extension_id}
             elif op == "self_update":
                 payload = {"op": "self_update", "ticket": ticket, "stagedPath": staged_path}
+            elif op == "install_manager":
+                payload = {"op": "install_manager"}
             else:
                 return make_error_response("INVALID_REQUEST", "Unsupported helper op")
 
@@ -949,6 +971,80 @@ class NativeHost:
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
+    def handle_install_manager(
+        self,
+        *,
+        allow_tty_consent: bool = False,
+        consent_fn: Optional[Callable[..., bool]] = None,
+    ) -> Dict[str, Any]:
+        """Install the pre-pinned Manager Chrome Extension from root/admin-owned config.json."""
+        if self._config_error:
+            return make_error_response("INTERNAL", f"Invalid companion config: {self._config_error}")
+        mgr_id = self.manager_extension_id
+        mgr_url = self.manager_update_url
+        if not mgr_id or not mgr_url:
+            return make_error_response(
+                "INVALID_REQUEST",
+                "Companion is not configured with manager_extension_id and manager_update_url. Re-run the installer with --manager-update-url.",
+            )
+        if not is_valid_extension_id(mgr_id):
+            return make_error_response("INVALID_EXTENSION_ID", "Invalid manager_extension_id in config.json")
+        if not is_allowed_update_url(
+            mgr_url,
+            allowed_owners=self.allowed_owners,
+            r2_public_host=self.r2_public_host,
+        ):
+            return make_error_response("INVALID_UPDATE_URL", "Invalid manager_update_url in config.json")
+
+        item_name = f"ExtManager Extension ({mgr_id})"
+        plat_label = self.platform_id or self.os_name
+        if consent_fn is not None:
+            approved = bool(
+                consent_fn(
+                    action="install",
+                    item_name=item_name,
+                    item_type="chrome_extension",
+                    version="latest",
+                    platform=plat_label,
+                    source=mgr_url,
+                    sha256=None,
+                )
+            )
+        elif detect_consent_ui() != "none":
+            try:
+                approved = request_consent(
+                    action="install",
+                    item_name=item_name,
+                    item_type="chrome_extension",
+                    version="latest",
+                    platform=plat_label,
+                    source=mgr_url,
+                    sha256=None,
+                )
+            except ConsentUnavailableError as exc:
+                return make_error_response("CONSENT_UI_UNAVAILABLE", str(exc))
+        elif allow_tty_consent and sys.stdin.isatty():
+            sys.stderr.write(
+                f"Allow ExtManager to install {item_name} from {mgr_url}? [y/N]: "
+            )
+            sys.stderr.flush()
+            try:
+                answer = sys.stdin.readline().strip().lower()
+            except OSError:
+                return make_error_response("CONSENT_DENIED", "Failed to read confirmation input")
+            approved = answer in ("y", "yes")
+        else:
+            return make_error_response(
+                "CONSENT_UI_UNAVAILABLE",
+                "No native confirmation dialog is available in this session",
+            )
+
+        if not approved:
+            return make_error_response("CONSENT_DENIED", "Manager extension install was cancelled")
+
+        self.logger.info("Installing pinned manager extension id=%s", mgr_id)
+        return self._elevate_policy_helper("install_manager")
+
     def run_loop(
         self,
         stdin: Optional[BinaryIO] = None,
@@ -995,7 +1091,52 @@ class NativeHost:
                 return 1
 
 
-def main() -> int:
-    """Entrypoint for the native messaging host process."""
+def parse_install_manager_uri(raw_uri: object) -> bool:
+    """Strictly accept ONLY the fixed target extmanager://install-manager (optional trailing '/')."""
+    if not isinstance(raw_uri, str):
+        return False
+    if any(ord(ch) <= 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in raw_uri):
+        return False
+    if any(ch in raw_uri for ch in ("?", "#", "@", "\\")):
+        return False
+    lowered = raw_uri.lower()
+    return lowered in ("extmanager://install-manager", "extmanager://install-manager/")
+
+
+def _report_cli_result(res: Dict[str, Any], *, is_uri: bool) -> int:
+    if res.get("ok"):
+        changed = res.get("changed", False)
+        sys.stderr.write(
+            f"ExtManager extension policy {'installed' if changed else 'already present'}. "
+            "Reload chrome://policy in Chrome.\n"
+        )
+        return 0
+    err_code = str(res.get("error") or "INTERNAL")
+    message = str(res.get("message") or "Operation failed")
+    sys.stderr.write(f"Error ({err_code}): {message}\n")
+    if is_uri:
+        return ERROR_TO_EXIT_CODE.get(err_code, 1)
+    return ERROR_TO_EXIT_CODE.get(err_code, 1)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    """Entrypoint for the native messaging host process and standalone CLI/URI modes."""
+    args = list(sys.argv[1:] if argv is None else argv)
     host = NativeHost()
-    return host.run_loop()
+    if not args:
+        return host.run_loop()
+
+    if args == ["--install-manager"]:
+        res = host.handle_install_manager(allow_tty_consent=True)
+        return _report_cli_result(res, is_uri=False)
+
+    if len(args) == 2 and args[0] == "--handle-uri":
+        if not parse_install_manager_uri(args[1]):
+            host.logger.warning("Rejected unsupported or parameterized extmanager URI")
+            sys.stderr.write("Error (INVALID_REQUEST): Unsupported URI\n")
+            return ERROR_TO_EXIT_CODE["INVALID_REQUEST"]
+        res = host.handle_install_manager(allow_tty_consent=False)
+        return _report_cli_result(res, is_uri=True)
+
+    sys.stderr.write("Error (INVALID_REQUEST): Unsupported command-line arguments\n")
+    return ERROR_TO_EXIT_CODE["INVALID_REQUEST"]

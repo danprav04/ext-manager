@@ -17,6 +17,7 @@ EXTENSION_ID=""
 BROWSER="chrome"
 R2_HOST=""
 API_BASE_URL=""
+MANAGER_UPDATE_URL=""
 UNINSTALL=0
 GITHUB_OWNERS=()
 SIGNING_PUBKEYS=()
@@ -26,7 +27,8 @@ usage() {
 Usage:
   install_linux.sh --extension-id <32-char a-p id> [--signing-pubkey <kid>:<b64> ...]
                    [--github-owner <owner> ...] [--r2-host <hostname>]
-                   [--api-base-url <https-origin>] [--browser chrome|chromium]
+                   [--api-base-url <https-origin>] [--manager-update-url <https-url>]
+                   [--browser chrome|chromium]
   install_linux.sh --uninstall [--browser chrome|chromium]
 
 Options:
@@ -35,8 +37,9 @@ Options:
   --github-owner <owner>       Optional (repeatable). Restricts GitHub URLs to owner(s).
   --r2-host <hostname>         Optional Cloudflare R2 public download hostname (not IP).
   --api-base-url <url>         Optional HTTPS API origin allowed for toolToken launch injection.
+  --manager-update-url <url>   Optional HTTPS update.xml URL for standalone extmanager://install-manager.
   --browser <name>             Target browser: chrome (default) or chromium.
-  --uninstall                  Remove /opt/extmanager, Polkit action, and user manifest.
+  --uninstall                  Remove /opt/extmanager, Polkit action, user manifest, and URI handler.
   -h, --help                   Show this help message.
 EOF
 }
@@ -75,6 +78,11 @@ while [[ $# -gt 0 ]]; do
     --api-base-url)
       [[ $# -ge 2 ]] || die "--api-base-url requires an https origin"
       API_BASE_URL="$2"
+      shift 2
+      ;;
+    --manager-update-url)
+      [[ $# -ge 2 ]] || die "--manager-update-url requires an https URL"
+      MANAGER_UPDATE_URL="$2"
       shift 2
       ;;
     --browser)
@@ -151,6 +159,11 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
     rm -f -- "$MANIFEST_PATH"
     printf 'Removed manifest: %s\n' "$MANIFEST_PATH"
   fi
+  DESKTOP_HANDLER="${XDG_DATA_HOME:-${USER_HOME}/.local/share}/applications/extmanager-handler.desktop"
+  if [[ -f "$DESKTOP_HANDLER" ]]; then
+    rm -f -- "$DESKTOP_HANDLER"
+    printf 'Removed URI handler: %s\n' "$DESKTOP_HANDLER"
+  fi
   if [[ "$BROWSER" == "chromium" ]]; then
     POLICY_FILE="/etc/chromium/policies/managed/ext_manager.json"
   else
@@ -195,16 +208,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Validate keyring, r2 host, and api_base_url and build config.json via Python (never shell interpolation).
+# Validate keyring, r2 host, api_base_url, and manager update URL and build config.json via Python (never shell interpolation).
 PYTHONPATH="${SCRIPT_DIR}" "$PYTHON_BIN" -c '
 import json, sys
 from extmanager.config import KEY_ID_RE, decode_pubkey_b64
-from extmanager.validation import is_valid_api_base_url, is_valid_r2_public_host
+from extmanager.validation import is_allowed_update_url, is_valid_api_base_url, is_valid_r2_public_host
 
-out_path, browser, r2_host, api_base, owner_count_s = sys.argv[1:6]
+out_path, browser, r2_host, api_base, mgr_ext_id, mgr_update_url, owner_count_s = sys.argv[1:8]
 owner_count = int(owner_count_s)
-raw_owners = sys.argv[6 : 6 + owner_count]
-raw_keys = sys.argv[6 + owner_count :]
+raw_owners = sys.argv[8 : 8 + owner_count]
+raw_keys = sys.argv[8 + owner_count :]
 
 owners = []
 for o in raw_owners:
@@ -227,6 +240,13 @@ if r2_host and not is_valid_r2_public_host(r2_host):
 if api_base and not is_valid_api_base_url(api_base):
     raise SystemExit(f"Invalid --api-base-url: {api_base}")
 
+if mgr_update_url and not is_allowed_update_url(
+    mgr_update_url,
+    allowed_owners=owners,
+    r2_public_host=r2_host.lower() if r2_host else None,
+):
+    raise SystemExit(f"Invalid --manager-update-url: {mgr_update_url}")
+
 cfg = {
     "allowed_github_owners": owners,
     "signing_keys": signing_keys,
@@ -234,11 +254,13 @@ cfg = {
     "api_base_url": api_base.rstrip("/") if api_base else None,
     "browser": browser,
     "helper_path": "/opt/extmanager/policy-helper",
+    "manager_extension_id": mgr_ext_id,
+    "manager_update_url": mgr_update_url.strip() if mgr_update_url else None,
 }
 with open(out_path, "w", encoding="utf-8") as fh:
     json.dump(cfg, fh, indent=2)
     fh.write("\n")
-' "${STAGE_DIR}/config.json" "$BROWSER" "$R2_HOST" "$API_BASE_URL" \
+' "${STAGE_DIR}/config.json" "$BROWSER" "$R2_HOST" "$API_BASE_URL" "$EXTENSION_ID" "$MANAGER_UPDATE_URL" \
   "${#GITHUB_OWNERS[@]}" \
   "${GITHUB_OWNERS[@]+"${GITHUB_OWNERS[@]}"}" \
   "${SIGNING_PUBKEYS[@]+"${SIGNING_PUBKEYS[@]}"}"
@@ -322,7 +344,32 @@ if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" && "$(id -u)" -eq 0 ]]; th
   chown "${SUDO_USER}:${SUDO_GID:-${SUDO_USER}}" "$MANIFEST_DIR" "$MANIFEST_PATH" || true
 fi
 
+APPS_DIR="${XDG_DATA_HOME:-${USER_HOME}/.local/share}/applications"
+DESKTOP_HANDLER="${APPS_DIR}/extmanager-handler.desktop"
+mkdir -p "$APPS_DIR"
+cat > "$DESKTOP_HANDLER" <<EOF
+[Desktop Entry]
+Type=Application
+Name=ExtManager Companion
+Exec=${INSTALL_DIR}/ext_manager_host.sh --handle-uri %u
+Terminal=false
+NoDisplay=true
+MimeType=x-scheme-handler/extmanager;
+EOF
+chmod 0644 "$DESKTOP_HANDLER"
+if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" && "$(id -u)" -eq 0 ]]; then
+  chown "${SUDO_USER}:${SUDO_GID:-${SUDO_USER}}" "$APPS_DIR" "$DESKTOP_HANDLER" || true
+fi
+if command -v xdg-mime >/dev/null 2>&1; then
+  if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" && "$(id -u)" -eq 0 ]]; then
+    sudo -u "$SUDO_USER" xdg-mime default extmanager-handler.desktop x-scheme-handler/extmanager >/dev/null 2>&1 || true
+  else
+    xdg-mime default extmanager-handler.desktop x-scheme-handler/extmanager >/dev/null 2>&1 || true
+  fi
+fi
+
 printf 'Installed ExtManager companion v2 to %s\n' "$INSTALL_DIR"
 printf 'Installed Polkit action (if polkit dir exists): %s\n' "$POLKIT_ACTION_DEST"
 printf 'Installed native messaging manifest to %s\n' "$MANIFEST_PATH"
+printf 'Installed extmanager:// URI handler to %s\n' "$DESKTOP_HANDLER"
 printf 'Reload policies at chrome://policy after installing an extension.\n'

@@ -42,7 +42,7 @@ from extmanager.policy_windows import apply_windows_policy  # noqa: E402
 from extmanager.protocol import MAX_MESSAGE_BYTES, ProtocolError, make_error_response  # noqa: E402
 from extmanager.state import FileLock, LockBusyError, load_used_jtis, save_used_jtis  # noqa: E402
 from extmanager.tickets import TicketError, verify_ticket  # noqa: E402
-from extmanager.validation import is_valid_extension_id  # noqa: E402
+from extmanager.validation import is_allowed_update_url, is_valid_extension_id  # noqa: E402
 
 
 def verify_helper_integrity(
@@ -97,6 +97,7 @@ def _parse_linux_argv(argv: List[str]) -> Dict[str, Any]:
       execute -                     (reads SignedTicketEnvelope JSON from stdin)
       uninstall-revoked <ext_id>    (removes existing managed extension entry only)
       self-update <staged_path>     (reads SignedTicketEnvelope JSON from stdin)
+      install-manager               (installs pre-pinned manager extension from config.json)
     """
     if not argv:
         raise ProtocolError("INVALID_REQUEST", "Missing helper arguments")
@@ -107,6 +108,8 @@ def _parse_linux_argv(argv: List[str]) -> Dict[str, Any]:
         return {"op": "uninstall_revoked", "extensionId": argv[1]}
     if cmd == "self-update" and len(argv) == 2:
         return {"op": "self_update", "stagedPath": argv[1], "ticket": _read_stdin_json()}
+    if cmd == "install-manager" and len(argv) == 1:
+        return {"op": "install_manager"}
     raise ProtocolError("INVALID_REQUEST", "Unsupported helper command or arguments")
 
 
@@ -143,6 +146,10 @@ def _read_windows_request_file(req_path: str) -> Dict[str, Any]:
         ):
             raise ProtocolError("INVALID_REQUEST", "Malformed self_update request")
         return raw
+    if op == "install_manager":
+        if set(raw.keys()) != {"op"}:
+            raise ProtocolError("INVALID_REQUEST", "Malformed install_manager request")
+        return raw
     raise ProtocolError("INVALID_REQUEST", "Unsupported helper op")
 
 
@@ -172,13 +179,61 @@ def execute_helper_request(
         )
 
     op = req.get("op")
-    if op not in ("execute", "uninstall_revoked", "self_update"):
+    if op not in ("execute", "uninstall_revoked", "self_update", "install_manager"):
         return (
             ERROR_TO_EXIT_CODE["INVALID_REQUEST"],
             make_error_response("INVALID_REQUEST", "Unsupported helper operation"),
         )
 
     def _run_locked() -> Tuple[int, Dict[str, Any]]:
+        if op == "install_manager":
+            mgr_id = cfg.get("manager_extension_id")
+            mgr_url = cfg.get("manager_update_url")
+            if not mgr_id or not mgr_url:
+                return (
+                    ERROR_TO_EXIT_CODE["INVALID_REQUEST"],
+                    make_error_response(
+                        "INVALID_REQUEST",
+                        "Manager extension install is not configured in config.json",
+                    ),
+                )
+            if not is_valid_extension_id(mgr_id):
+                return (
+                    ERROR_TO_EXIT_CODE["INVALID_EXTENSION_ID"],
+                    make_error_response(
+                        "INVALID_EXTENSION_ID",
+                        "Invalid manager_extension_id in config.json",
+                    ),
+                )
+            if not is_allowed_update_url(
+                mgr_url,
+                allowed_owners=cfg.get("allowed_github_owners", []),
+                r2_public_host=cfg.get("r2_public_host"),
+            ):
+                return (
+                    ERROR_TO_EXIT_CODE["INVALID_UPDATE_URL"],
+                    make_error_response(
+                        "INVALID_UPDATE_URL",
+                        "Invalid manager_update_url in config.json",
+                    ),
+                )
+            try:
+                if plat_os == "linux":
+                    changed = linux_apply("install", mgr_id, mgr_url, policy_path=cfg["policy_path"])
+                else:
+                    changed = windows_apply("install", mgr_id, mgr_url)
+            except (PolicyError, PermissionError) as exc:
+                return (
+                    ERROR_TO_EXIT_CODE["POLICY_WRITE_FAILED"],
+                    make_error_response("POLICY_WRITE_FAILED", str(exc)),
+                )
+            return _exit_code_for_ok(changed), {
+                "ok": True,
+                "action": "install_manager",
+                "extensionId": mgr_id,
+                "changed": bool(changed),
+            }
+
         if op == "uninstall_revoked":
             ext_id = req.get("extensionId")
             if not is_valid_extension_id(ext_id):

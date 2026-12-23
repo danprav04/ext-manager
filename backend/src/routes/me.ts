@@ -1,4 +1,4 @@
-import type { MeResponse } from '@extmanager/shared';
+import { isValidExtensionId, type MeResponse } from '@extmanager/shared';
 import { Hono } from 'hono';
 import {
   type AppEnv,
@@ -24,6 +24,9 @@ meRoutes.get('/', (c) => {
     config: {
       r2_public_host: getR2PublicHost(c.env.R2_PUBLIC_HOST),
       allowed_github_owners: getAllowedGithubOwners(c.env.ALLOWED_GITHUB_OWNERS),
+      manager_extension_id: isValidExtensionId(c.env.MANAGER_EXTENSION_ID)
+        ? c.env.MANAGER_EXTENSION_ID
+        : null,
     },
   };
   return c.json(body, 200);

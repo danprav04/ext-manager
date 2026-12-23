@@ -9,6 +9,7 @@ import {
 } from './api';
 import { ModalDialog } from './components/Dialog';
 import { UserAvatar } from './components/ExtensionIcon';
+import { InstallExtensionDialog } from './components/InstallExtensionDialog';
 import {
   AlertTriangleIcon,
   ClipboardListIcon,
@@ -18,6 +19,7 @@ import {
   LayersIcon,
   LockIcon,
   LogOutIcon,
+  PuzzleIcon,
   RefreshIcon,
   ShieldCheckIcon,
   StoreIcon,
@@ -106,6 +108,7 @@ function AdminApp() {
   const [authErrorMessage, setAuthErrorMessage] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<AdminTabId>('items');
   const [signingOut, setSigningOut] = useState(false);
+  const [installDialogOpen, setInstallDialogOpen] = useState(false);
   const [reauthPrompt, setReauthPrompt] = useState<string | null>(null);
   const [nowEpoch, setNowEpoch] = useState(() => Math.floor(Date.now() / 1000));
   const tabRefs = useRef<Partial<Record<AdminTabId, HTMLButtonElement | null>>>({});
@@ -268,10 +271,20 @@ function AdminApp() {
             </div>
           )}
 
-          <a href="/auth/google?client=web" className="btn btn-secondary w-full min-block-size-[44px] font-semibold">
-            <GoogleMark />
-            <span>Sign in with Google</span>
-          </a>
+          <div className="flex flex-col gap-2.5">
+            <a href="/auth/google?client=web" className="btn btn-secondary w-full min-block-size-[44px] font-semibold">
+              <GoogleMark />
+              <span>Sign in with Google</span>
+            </a>
+            <button
+              type="button"
+              className="btn btn-ghost w-full min-block-size-[40px] text-sm"
+              onClick={() => setInstallDialogOpen(true)}
+            >
+              <PuzzleIcon className="w-4 h-4 shrink-0" />
+              <span>Install Manager Extension</span>
+            </button>
+          </div>
 
           <div className="border-t border-[var(--border)] pt-4 flex flex-col gap-2 text-xs text-[var(--text-muted)]">
             <p className="m-0">
@@ -285,6 +298,12 @@ function AdminApp() {
             </div>
           </div>
         </div>
+        <InstallExtensionDialog
+          open={installDialogOpen}
+          onClose={() => setInstallDialogOpen(false)}
+          isAuthenticated={false}
+          managerExtensionId={null}
+        />
       </main>
     );
   }
@@ -348,6 +367,16 @@ function AdminApp() {
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
+                onClick={() => setInstallDialogOpen(true)}
+                title="Install the standalone ExtManager Chrome extension"
+              >
+                <PuzzleIcon className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Install Extension</span>
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
                 onClick={() => void handleSignOut()}
                 disabled={signingOut}
               >
@@ -388,10 +417,12 @@ function AdminApp() {
 
       <main id="main-content" className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-6">
         {!isAdmin ? (
-          <CatalogTab />
+          <CatalogTab onOpenInstallExtension={() => setInstallDialogOpen(true)} />
         ) : (
           <div role="tabpanel" aria-labelledby={`tab-${activeTab}`}>
-            {activeTab === 'catalog' && <CatalogTab />}
+            {activeTab === 'catalog' && (
+              <CatalogTab onOpenInstallExtension={() => setInstallDialogOpen(true)} />
+            )}
             {activeTab === 'items' && (
               <ItemsTab
                 allowedGithubOwners={config.allowed_github_owners}
@@ -426,6 +457,13 @@ function AdminApp() {
           </a>
         </div>
       </footer>
+
+      <InstallExtensionDialog
+        open={installDialogOpen}
+        onClose={() => setInstallDialogOpen(false)}
+        isAuthenticated={true}
+        managerExtensionId={config.manager_extension_id}
+      />
 
       <ModalDialog
         open={reauthPrompt !== null}

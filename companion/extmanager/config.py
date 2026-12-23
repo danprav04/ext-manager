@@ -12,7 +12,12 @@ import stat
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
-from .validation import is_valid_api_base_url, is_valid_r2_public_host
+from .validation import (
+    is_allowed_update_url,
+    is_valid_api_base_url,
+    is_valid_extension_id,
+    is_valid_r2_public_host,
+)
 
 LINUX_INSTALL_DIR = "/opt/extmanager"
 LINUX_HELPER_WRAPPER_PATH = "/opt/extmanager/policy-helper"
@@ -284,6 +289,24 @@ def parse_config(data: Dict[str, Any]) -> Dict[str, Any]:
     ):
         raise ConfigError("helper_path must be an absolute path string")
 
+    mgr_id_raw = data.get("manager_extension_id")
+    manager_extension_id: Optional[str] = None
+    if mgr_id_raw is not None and mgr_id_raw != "":
+        if not is_valid_extension_id(mgr_id_raw):
+            raise ConfigError("manager_extension_id must be a valid 32-char a-p extension ID")
+        manager_extension_id = mgr_id_raw
+
+    mgr_url_raw = data.get("manager_update_url")
+    manager_update_url: Optional[str] = None
+    if mgr_url_raw is not None and mgr_url_raw != "":
+        if not is_allowed_update_url(
+            mgr_url_raw,
+            allowed_owners=owners,
+            r2_public_host=r2_public_host,
+        ):
+            raise ConfigError("manager_update_url must be a valid allowlisted HTTPS update URL")
+        manager_update_url = mgr_url_raw
+
     return {
         "allowed_github_owners": owners,
         "signing_keys": signing_keys,
@@ -292,6 +315,8 @@ def parse_config(data: Dict[str, Any]) -> Dict[str, Any]:
         "browser": browser,
         "policy_path": LINUX_POLICY_PATHS[browser],
         "helper_path": helper_path,
+        "manager_extension_id": manager_extension_id,
+        "manager_update_url": manager_update_url,
     }
 
 

@@ -76,6 +76,7 @@ export interface MeResponse {
   config: {
     r2_public_host: string | null;
     allowed_github_owners: string[];
+    manager_extension_id?: string | null;
   };
 }
 

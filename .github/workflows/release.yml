@@ -87,14 +87,65 @@ jobs:
           (cd release-assets && sha256sum extmanager-* > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
 
+      - name: Optionally pack signed CRX3 and update.xml
+        id: crx
+        env:
+          CRX_PRIVATE_KEY: ${{ secrets.CRX_PRIVATE_KEY }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          EXT_VER: ${{ steps.meta.outputs.ext_ver }}
+          EXPECTED_EXT_ID: afodnennijlgmgbbjfmcbhhgcpcdjmlk
+          KEY_FILE: ${{ runner.temp }}/extmanager-crx-key.pem
+        run: |
+          set -euo pipefail
+          if [ -z "${CRX_PRIVATE_KEY}" ]; then
+            echo "::warning::CRX_PRIVATE_KEY secret is not configured; skipping .crx and update.xml generation (zip and companion assets will still be published)."
+            echo "packed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          umask 077
+          printf '%s\n' "${CRX_PRIVATE_KEY}" > "${KEY_FILE}"
+          if ! openssl pkey -in "${KEY_FILE}" -noout >/dev/null 2>&1; then
+            echo "::error::CRX_PRIVATE_KEY is not a valid PEM private key."
+            exit 1
+          fi
+          CRX_NAME="extmanager-extension-${EXT_VER}.crx"
+          CODEBASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${CRX_NAME}"
+          DERIVED_ID="$(node .github/scripts/pack-crx3.mjs \
+            --zip "release-assets/extmanager-extension-${EXT_VER}.zip" \
+            --key "${KEY_FILE}" \
+            --out "release-assets/${CRX_NAME}" \
+            --xml-out "release-assets/update.xml" \
+            --codebase "${CODEBASE_URL}" \
+            --version "${EXT_VER}" \
+            --print-id)"
+          if [ "${DERIVED_ID}" != "${EXPECTED_EXT_ID}" ]; then
+            echo "::error::CRX_PRIVATE_KEY derives Extension ID '${DERIVED_ID}', expected '${EXPECTED_EXT_ID}'."
+            exit 1
+          fi
+          (cd release-assets && sha256sum extmanager-* update.xml > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+          echo "packed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Cleanup CRX signing key
+        if: always()
+        env:
+          KEY_FILE: ${{ runner.temp }}/extmanager-crx-key.pem
+        run: rm -f "${KEY_FILE}"
+
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.meta.outputs.tag }}
           COMP_VER: ${{ steps.meta.outputs.comp_ver }}
           EXT_VER: ${{ steps.meta.outputs.ext_ver }}
+          CRX_PACKED: ${{ steps.crx.outputs.packed }}
         run: |
           set -euo pipefail
+          UPDATE_XML_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/update.xml"
+          CRX_NOTE=""
+          if [ "${CRX_PACKED}" = "true" ]; then
+            CRX_NOTE="- \`extmanager-extension-${EXT_VER}.crx\` + \`update.xml\` — signed CRX3 for pinned Extension ID \`afodnennijlgmgbbjfmcbhhgcpcdjmlk\`"
+          fi
           cat > /tmp/notes.md <<EOF
           **ExtManager** release — Companion Host (\`v${COMP_VER}\`) and Manager Chrome Extension (\`v${EXT_VER}\`), built for **https://tools.danprav.me**.
 
@@ -102,6 +153,7 @@ jobs:
           - \`extmanager-companion-${COMP_VER}-linux-x64.tar.gz\` / \`linux-arm64.tar.gz\`
           - \`extmanager-companion-${COMP_VER}-win-x64.zip\` / \`win-arm64.zip\`
           - \`extmanager-extension-${EXT_VER}.zip\` — pinned Extension ID \`afodnennijlgmgbbjfmcbhhgcpcdjmlk\`
+          ${CRX_NOTE}
           - \`SHA256SUMS.txt\`
 
           ### Companion Quick Install
@@ -111,6 +163,7 @@ jobs:
           cd companion
           ./install_linux.sh \\
             --extension-id afodnennijlgmgbbjfmcbhhgcpcdjmlk \\
+            --manager-update-url "${UPDATE_XML_URL}" \\
             --signing-pubkey "k20261223:1jS56j1O07Fd7JUxXbBWnrt75o2uSRnUHBr+9KrlccI=" \\
             --api-base-url https://tools.danprav.me
           \`\`\`
@@ -119,6 +172,7 @@ jobs:
           Expand-Archive .\\extmanager-companion-${COMP_VER}-win-x64.zip -DestinationPath .\\extmanager-companion
           powershell -ExecutionPolicy Bypass -File .\\extmanager-companion\\companion\\install_windows.ps1 \`
             -ExtensionId afodnennijlgmgbbjfmcbhhgcpcdjmlk \`
+            -ManagerUpdateUrl "${UPDATE_XML_URL}" \`
             -SigningPubkey "k20261223:1jS56j1O07Fd7JUxXbBWnrt75o2uSRnUHBr+9KrlccI=" \`
             -ApiBaseUrl https://tools.danprav.me
           \`\`\`
