@@ -313,8 +313,10 @@ foreach ($key in @($HklmKeyPath, $HkcuKeyPath)) {
     Set-ItemProperty -Path $key -Name '(Default)' -Value $ManifestPath
 }
 
-# Register fixed-target extmanager:// URL protocol handler (invokes python directly, NEVER cmd.exe/.bat).
-$ProtoCommand = "`"$PythonExe`" -I `"$HostPyPath`" --handle-uri `"%1`""
+# Register fixed-target extmanager:// URL protocol handler (invokes pythonw/python directly, NEVER cmd.exe/.bat).
+$PythonGuiExe = Join-Path (Split-Path -Parent $PythonExe) 'pythonw.exe'
+$ProtoPython = if (Test-Path -LiteralPath $PythonGuiExe) { $PythonGuiExe } else { $PythonExe }
+$ProtoCommand = "`"$ProtoPython`" -I `"$HostPyPath`" --handle-uri `"%1`""
 foreach ($protoKey in @($HklmProtoKeyPath, $HkcuProtoKeyPath)) {
     New-Item -Path $protoKey -Force | Out-Null
     Set-ItemProperty -Path $protoKey -Name '(Default)' -Value 'URL:ExtManager Companion Protocol'

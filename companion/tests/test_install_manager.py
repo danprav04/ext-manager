@@ -45,7 +45,7 @@ def _base_config(**overrides):
 
 class TestInstallManagerFlow(unittest.TestCase):
     def test_version_bumped(self) -> None:
-        self.assertEqual(__version__, "2.1.0")
+        self.assertEqual(__version__, "2.2.0")
 
     def test_parse_config_manager_fields(self) -> None:
         cfg = parse_config(_base_config())

@@ -421,3 +421,99 @@ export function buildCompanionSelfInstallCommand(platform: Platform): string {
   }
   return '/opt/extmanager/ext_manager_host.sh --install-manager';
 }
+
+export interface CompanionInstallerLink {
+  label: string;
+  filename: string;
+  url: string;
+  note: string;
+  primary: boolean;
+}
+
+/**
+ * Derive predictable single-file installer download URLs from the GitHub Releases base URL
+ * (keeps `companion_releases` rows pointing at `.zip`/`.tar.gz` for in-app self-updates).
+ */
+export function getCompanionInstallerLinks(
+  platform: Platform,
+  version: string | null | undefined,
+  archiveUrl?: string | null,
+  fallbackReleasesUrl = DEFAULT_COMPANION_RELEASES_URL,
+): CompanionInstallerLink[] {
+  const cleanVer = version?.trim() ?? '';
+  if (!cleanVer || cleanVer === '.' || cleanVer === '..' || !SAFE_VERSION_RE.test(cleanVer)) {
+    return [];
+  }
+
+  let baseDownloadUrl: string | null = null;
+  const safeArchive = safeHttpsUrl(archiveUrl);
+  if (safeArchive) {
+    try {
+      const parsed = new URL(safeArchive);
+      const marker = '/releases/download/';
+      const idx = parsed.pathname.indexOf(marker);
+      if (parsed.hostname === 'github.com' && idx !== -1) {
+        const after = parsed.pathname.slice(idx + marker.length);
+        const tag = after.split('/')[0];
+        if (tag) {
+          baseDownloadUrl = `${parsed.origin}${parsed.pathname.slice(0, idx + marker.length)}${tag}`;
+        }
+      }
+    } catch {
+      baseDownloadUrl = null;
+    }
+  }
+
+  if (!baseDownloadUrl) {
+    const safeReleases = safeHttpsUrl(fallbackReleasesUrl);
+    if (safeReleases) {
+      const trimmed = safeReleases.replace(/\/+$/, '');
+      if (trimmed.endsWith('/releases/latest')) {
+        baseDownloadUrl = `${trimmed}/download`;
+      }
+    }
+  }
+
+  if (!baseDownloadUrl) return [];
+
+  if (isPlatformWindows(platform)) {
+    const filename = `ExtManager-Companion-Setup-${cleanVer}-${platform}.exe`;
+    const url = safeHttpsUrl(`${baseDownloadUrl}/${filename}`);
+    if (!url) return [];
+    return [
+      {
+        label: 'Download Installer (.exe)',
+        filename,
+        url,
+        note: 'One-file setup wizard — Python is bundled inside. Just double-click to install.',
+        primary: true,
+      },
+    ];
+  }
+
+  const debArch = platform === 'linux-arm64' ? 'arm64' : 'amd64';
+  const debFile = `extmanager-companion_${cleanVer}_${debArch}.deb`;
+  const runFile = `ExtManager-Companion-Setup-${cleanVer}-${platform}.run`;
+  const links: CompanionInstallerLink[] = [];
+  const debUrl = safeHttpsUrl(`${baseDownloadUrl}/${debFile}`);
+  if (debUrl) {
+    links.push({
+      label: 'Ubuntu / Debian (.deb)',
+      filename: debFile,
+      url: debUrl,
+      note: 'Double-click to install in Software Center — no terminal needed.',
+      primary: true,
+    });
+  }
+  const runUrl = safeHttpsUrl(`${baseDownloadUrl}/${runFile}`);
+  if (runUrl) {
+    links.push({
+      label: 'Other Linux (.run)',
+      filename: runFile,
+      url: runUrl,
+      note: 'Self-extracting single file for Fedora, Arch, and other distros.',
+      primary: false,
+    });
+  }
+  return links;
+}

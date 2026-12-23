@@ -15,6 +15,7 @@ import {
   buildVerifyCommand,
   formatBytes,
   friendlyAuthError,
+  getCompanionInstallerLinks,
   getManagerExtensionConfig,
   safeHttpsUrl,
 } from './utils';
@@ -372,5 +373,48 @@ describe('utils', () => {
     expect(
       buildCompanionInstallCommand('linux-x64', { ...validOpts, companionVersion: '..' }),
     ).toBeNull();
+  });
+
+  it('derives single-file installer download links for all platforms', () => {
+    const winLinks = getCompanionInstallerLinks(
+      'win-x64',
+      '2.2.0',
+      'https://github.com/danprav04/ext-manager/releases/download/v2.2.0/extmanager-companion-2.2.0-win-x64.zip',
+    );
+    expect(winLinks).toHaveLength(1);
+    expect(winLinks[0]?.url).toBe(
+      'https://github.com/danprav04/ext-manager/releases/download/v2.2.0/ExtManager-Companion-Setup-2.2.0-win-x64.exe',
+    );
+
+    const winArmLinks = getCompanionInstallerLinks(
+      'win-arm64',
+      '2.2.0',
+      null,
+      'https://github.com/danprav04/ext-manager/releases/latest',
+    );
+    expect(winArmLinks).toHaveLength(1);
+    expect(winArmLinks[0]?.url).toBe(
+      'https://github.com/danprav04/ext-manager/releases/latest/download/ExtManager-Companion-Setup-2.2.0-win-arm64.exe',
+    );
+
+    const linuxLinks = getCompanionInstallerLinks(
+      'linux-x64',
+      '2.2.0',
+      'https://github.com/danprav04/ext-manager/releases/download/v2.2.0/extmanager-companion-2.2.0-linux-x64.tar.gz',
+    );
+    expect(linuxLinks).toHaveLength(2);
+    expect(linuxLinks[0]?.url).toBe(
+      'https://github.com/danprav04/ext-manager/releases/download/v2.2.0/extmanager-companion_2.2.0_amd64.deb',
+    );
+    expect(linuxLinks[1]?.url).toBe(
+      'https://github.com/danprav04/ext-manager/releases/download/v2.2.0/ExtManager-Companion-Setup-2.2.0-linux-x64.run',
+    );
+
+    const linuxArmLinks = getCompanionInstallerLinks('linux-arm64', '2.2.0');
+    expect(linuxArmLinks[0]?.filename).toBe('extmanager-companion_2.2.0_arm64.deb');
+    expect(linuxArmLinks[1]?.filename).toBe('ExtManager-Companion-Setup-2.2.0-linux-arm64.run');
+
+    expect(getCompanionInstallerLinks('win-x64', '../bad')).toEqual([]);
+    expect(getCompanionInstallerLinks('linux-x64', '')).toEqual([]);
   });
 });

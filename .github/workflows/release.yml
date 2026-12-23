@@ -7,25 +7,39 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing or new release tag (e.g. v2.0.0)'
+        description: 'Existing or new release tag (e.g. v2.2.0)'
         required: true
         type: string
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  MANAGER_EXTENSION_ID: afodnennijlgmgbbjfmcbhhgcpcdjmlk
+  SIGNING_PUBKEY: k20261223:1jS56j1O07Fd7JUxXbBWnrt75o2uSRnUHBr+9KrlccI=
+  API_BASE_URL: https://tools.danprav.me
+
 jobs:
-  build-and-release:
+  build-linux-and-ext:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      comp_ver: ${{ steps.meta.outputs.comp_ver }}
+      ext_ver: ${{ steps.meta.outputs.ext_ver }}
+      crx_packed: ${{ steps.crx.outputs.packed }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: 'pnpm'
@@ -38,6 +52,7 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
+          set -euo pipefail
           TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
           COMP_VER="$(python3 -c 'import sys; sys.path.insert(0, "companion"); import extmanager; print(extmanager.__version__)')"
           EXT_VER="$(node -p 'require("./extension/package.json").version')"
@@ -53,12 +68,13 @@ jobs:
           EXTENSION_PUBLIC_KEY: ${{ vars.EXTENSION_PUBLIC_KEY || 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAobH4P4QlKuw6rmPHUf7pur3VIv5I6j6MkvtKEE/c6dVF3FwCV76FYIwV9zhaB5x2cuJ7bi/N1NA1ZMeVzslwC62yIMiZnl2IJ0Tt/yfUU5zOfYcRKmBpjZqfAzt3+/zhcTyvn7J9MToOVLbF/+rXBfpd0+oUH9qfm/ySE/NZmXhtqPS/4yMBE4/kdK5xfDSOSCREnkebDPHpjzbNsULxBWXDX94m65NixYw3PNpCguJ3/0z7OLbPncz5bZUzHLZep7yXw29KmNwitQ/uTxLQWnTyk57Dx9xhvGR7CwwL3jMIQwEEdnIkae7Yl0RYll1BnQ3+UmTFiiCQMwt+hM1QcwIDAQAB' }}
         run: pnpm --filter @extmanager/extension build
 
-      - name: Package Companion & Extension assets
+      - name: Package Companion archives, Linux .deb & .run installers, and Extension ZIP
         env:
           COMP_VER: ${{ steps.meta.outputs.comp_ver }}
           EXT_VER: ${{ steps.meta.outputs.ext_ver }}
         run: |
           set -euo pipefail
+          UPDATE_XML_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/update.xml"
           mkdir -p release-assets stage-companion/companion
           cp -a companion/ext_manager_host.py companion/install_linux.sh companion/install_windows.ps1 \
                 companion/README.md companion/manifest companion/polkit companion/extmanager \
@@ -66,11 +82,12 @@ jobs:
           find stage-companion -name '__pycache__' -type d -exec rm -rf {} +
           find stage-companion -name '*.pyc' -delete
 
+          # Self-update archives (kept intact for in-app verified self-updates)
           tar -C stage-companion -czf "release-assets/extmanager-companion-${COMP_VER}-linux-x64.tar.gz" companion
           cp "release-assets/extmanager-companion-${COMP_VER}-linux-x64.tar.gz" \
              "release-assets/extmanager-companion-${COMP_VER}-linux-arm64.tar.gz"
 
-          python3 - <<PY
+          python3 - <<'PY'
           import os, zipfile
           def zip_dir(src, dest):
               with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -84,8 +101,31 @@ jobs:
           cp "release-assets/extmanager-companion-${COMP_VER}-win-x64.zip" \
              "release-assets/extmanager-companion-${COMP_VER}-win-arm64.zip"
 
-          (cd release-assets && sha256sum extmanager-* > SHA256SUMS.txt)
-          cat release-assets/SHA256SUMS.txt
+          # Single-file Linux .deb installers (double-click in Software Center)
+          chmod +x companion/packaging/linux/build_deb.sh companion/packaging/linux/build_run.sh
+          for deb_arch in amd64 arm64; do
+            companion/packaging/linux/build_deb.sh \
+              --version "${COMP_VER}" \
+              --arch "${deb_arch}" \
+              --extension-id "${MANAGER_EXTENSION_ID}" \
+              --manager-update-url "${UPDATE_XML_URL}" \
+              --signing-pubkey "${SIGNING_PUBKEY}" \
+              --api-base-url "${API_BASE_URL}" \
+              --output-dir release-assets
+          done
+
+          # Single-file self-extracting Linux .run installers (Fedora, Arch, etc.)
+          for linux_arch in linux-x64 linux-arm64; do
+            companion/packaging/linux/build_run.sh \
+              --version "${COMP_VER}" \
+              --arch "${linux_arch}" \
+              --tarball "release-assets/extmanager-companion-${COMP_VER}-${linux_arch}.tar.gz" \
+              --extension-id "${MANAGER_EXTENSION_ID}" \
+              --manager-update-url "${UPDATE_XML_URL}" \
+              --signing-pubkey "${SIGNING_PUBKEY}" \
+              --api-base-url "${API_BASE_URL}" \
+              --output-dir release-assets
+          done
 
       - name: Optionally pack signed CRX3 and update.xml
         id: crx
@@ -93,12 +133,11 @@ jobs:
           CRX_PRIVATE_KEY: ${{ secrets.CRX_PRIVATE_KEY }}
           TAG: ${{ steps.meta.outputs.tag }}
           EXT_VER: ${{ steps.meta.outputs.ext_ver }}
-          EXPECTED_EXT_ID: afodnennijlgmgbbjfmcbhhgcpcdjmlk
           KEY_FILE: ${{ runner.temp }}/extmanager-crx-key.pem
         run: |
           set -euo pipefail
           if [ -z "${CRX_PRIVATE_KEY}" ]; then
-            echo "::warning::CRX_PRIVATE_KEY secret is not configured; skipping .crx and update.xml generation (zip and companion assets will still be published)."
+            echo "::warning::CRX_PRIVATE_KEY secret is not configured; skipping .crx and update.xml generation."
             echo "packed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -118,12 +157,10 @@ jobs:
             --codebase "${CODEBASE_URL}" \
             --version "${EXT_VER}" \
             --print-id)"
-          if [ "${DERIVED_ID}" != "${EXPECTED_EXT_ID}" ]; then
-            echo "::error::CRX_PRIVATE_KEY derives Extension ID '${DERIVED_ID}', expected '${EXPECTED_EXT_ID}'."
+          if [ "${DERIVED_ID}" != "${MANAGER_EXTENSION_ID}" ]; then
+            echo "::error::CRX_PRIVATE_KEY derives Extension ID '${DERIVED_ID}', expected '${MANAGER_EXTENSION_ID}'."
             exit 1
           fi
-          (cd release-assets && sha256sum extmanager-* update.xml > SHA256SUMS.txt)
-          cat release-assets/SHA256SUMS.txt
           echo "packed=true" >> "$GITHUB_OUTPUT"
 
       - name: Cleanup CRX signing key
@@ -132,57 +169,106 @@ jobs:
           KEY_FILE: ${{ runner.temp }}/extmanager-crx-key.pem
         run: rm -f "${KEY_FILE}"
 
-      - name: Create or update GitHub Release
+      - name: Upload Linux & Extension assets
+        uses: actions/upload-artifact@v5
+        with:
+          name: linux-and-ext
+          path: release-assets/*
+          if-no-files-found: error
+
+  build-windows-installers:
+    needs: build-linux-and-ext
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and
+              -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -and
+              -not (Test-Path "$env:ProgramFiles\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build single-file Windows installers (bundled Python 3.12.10)
+        shell: pwsh
+        env:
+          COMP_VER: ${{ needs.build-linux-and-ext.outputs.comp_ver }}
+        run: |
+          $updateXmlUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/update.xml"
+          foreach ($arch in @('win-x64', 'win-arm64')) {
+            & .\companion\packaging\windows\build_windows_installer.ps1 `
+              -Version $env:COMP_VER `
+              -Arch $arch `
+              -ExtensionId $env:MANAGER_EXTENSION_ID `
+              -ManagerUpdateUrl $updateXmlUrl `
+              -SigningPubkey $env:SIGNING_PUBKEY `
+              -ApiBaseUrl $env:API_BASE_URL `
+              -OutputDir .\release-assets-win
+          }
+
+      - name: Upload Windows installer assets
+        uses: actions/upload-artifact@v5
+        with:
+          name: windows-installers
+          path: release-assets-win/*.exe
+          if-no-files-found: error
+
+  publish-release:
+    needs: [build-linux-and-ext, build-windows-installers]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v5
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt and publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.meta.outputs.tag }}
-          COMP_VER: ${{ steps.meta.outputs.comp_ver }}
-          EXT_VER: ${{ steps.meta.outputs.ext_ver }}
-          CRX_PACKED: ${{ steps.crx.outputs.packed }}
+          TAG: ${{ needs.build-linux-and-ext.outputs.tag }}
+          COMP_VER: ${{ needs.build-linux-and-ext.outputs.comp_ver }}
+          EXT_VER: ${{ needs.build-linux-and-ext.outputs.ext_ver }}
+          CRX_PACKED: ${{ needs.build-linux-and-ext.outputs.crx_packed }}
         run: |
           set -euo pipefail
-          UPDATE_XML_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/update.xml"
-          CRX_NOTE=""
+          cd release-assets
+          rm -f SHA256SUMS.txt
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+          BASE_DL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          CRX_LINE=""
           if [ "${CRX_PACKED}" = "true" ]; then
-            CRX_NOTE="- \`extmanager-extension-${EXT_VER}.crx\` + \`update.xml\` — signed CRX3 for pinned Extension ID \`afodnennijlgmgbbjfmcbhhgcpcdjmlk\`"
+            CRX_LINE="- \`extmanager-extension-${EXT_VER}.crx\` + \`update.xml\` — signed CRX3 for pinned Extension ID \`${MANAGER_EXTENSION_ID}\`"
           fi
           cat > /tmp/notes.md <<EOF
-          **ExtManager** release — Companion Host (\`v${COMP_VER}\`) and Manager Chrome Extension (\`v${EXT_VER}\`), built for **https://tools.danprav.me**.
+          **ExtManager** release — Companion Host (\`v${COMP_VER}\`) and Manager Chrome Extension (\`v${EXT_VER}\`), built for **${API_BASE_URL}**.
 
-          ### Assets
-          - \`extmanager-companion-${COMP_VER}-linux-x64.tar.gz\` / \`linux-arm64.tar.gz\`
-          - \`extmanager-companion-${COMP_VER}-win-x64.zip\` / \`win-arm64.zip\`
-          - \`extmanager-extension-${EXT_VER}.zip\` — pinned Extension ID \`afodnennijlgmgbbjfmcbhhgcpcdjmlk\`
-          ${CRX_NOTE}
+          ### Easy One-File Installers (Recommended)
+          - **Windows (x64):** [\`ExtManager-Companion-Setup-${COMP_VER}-win-x64.exe\`](${BASE_DL}/ExtManager-Companion-Setup-${COMP_VER}-win-x64.exe) *(Python bundled — just double-click)*
+          - **Windows (ARM64):** [\`ExtManager-Companion-Setup-${COMP_VER}-win-arm64.exe\`](${BASE_DL}/ExtManager-Companion-Setup-${COMP_VER}-win-arm64.exe) *(Python bundled — just double-click)*
+          - **Ubuntu / Debian (x64):** [\`extmanager-companion_${COMP_VER}_amd64.deb\`](${BASE_DL}/extmanager-companion_${COMP_VER}_amd64.deb) *(double-click to install)*
+          - **Ubuntu / Debian (ARM64):** [\`extmanager-companion_${COMP_VER}_arm64.deb\`](${BASE_DL}/extmanager-companion_${COMP_VER}_arm64.deb) *(double-click to install)*
+          - **Other Linux (x64):** [\`ExtManager-Companion-Setup-${COMP_VER}-linux-x64.run\`](${BASE_DL}/ExtManager-Companion-Setup-${COMP_VER}-linux-x64.run)
+          - **Other Linux (ARM64):** [\`ExtManager-Companion-Setup-${COMP_VER}-linux-arm64.run\`](${BASE_DL}/ExtManager-Companion-Setup-${COMP_VER}-linux-arm64.run)
+
+          ### Extension & Self-Update Archives
+          - \`extmanager-extension-${EXT_VER}.zip\` — manual unpacked load (\`chrome://extensions\`)
+          ${CRX_LINE}
+          - \`extmanager-companion-${COMP_VER}-{win-x64,win-arm64}.zip\` & \`{linux-x64,linux-arm64}.tar.gz\` — used for in-app self-updates and manual CLI setup
           - \`SHA256SUMS.txt\`
-
-          ### Companion Quick Install
-          **Linux:**
-          \`\`\`bash
-          tar -xzf extmanager-companion-${COMP_VER}-linux-x64.tar.gz
-          cd companion
-          ./install_linux.sh \\
-            --extension-id afodnennijlgmgbbjfmcbhhgcpcdjmlk \\
-            --manager-update-url "${UPDATE_XML_URL}" \\
-            --signing-pubkey "k20261223:1jS56j1O07Fd7JUxXbBWnrt75o2uSRnUHBr+9KrlccI=" \\
-            --api-base-url https://tools.danprav.me
-          \`\`\`
-          **Windows (PowerShell):**
-          \`\`\`powershell
-          Expand-Archive .\\extmanager-companion-${COMP_VER}-win-x64.zip -DestinationPath .\\extmanager-companion
-          powershell -ExecutionPolicy Bypass -File .\\extmanager-companion\\companion\\install_windows.ps1 \`
-            -ExtensionId afodnennijlgmgbbjfmcbhhgcpcdjmlk \`
-            -ManagerUpdateUrl "${UPDATE_XML_URL}" \`
-            -SigningPubkey "k20261223:1jS56j1O07Fd7JUxXbBWnrt75o2uSRnUHBr+9KrlccI=" \`
-            -ApiBaseUrl https://tools.danprav.me
-          \`\`\`
           EOF
+
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber release-assets/*
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber *
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file /tmp/notes.md
           else
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
               --title "ExtManager ${TAG} — Companion & Extension" \
               --notes-file /tmp/notes.md \
-              release-assets/*
+              *
           fi

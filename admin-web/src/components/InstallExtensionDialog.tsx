@@ -13,6 +13,7 @@ import {
   buildCompanionSelfInstallCommand,
   detectClientPlatform,
   formatBytes,
+  getCompanionInstallerLinks,
   getManagerExtensionConfig,
   safeHttpsUrl,
 } from '../utils';
@@ -147,6 +148,18 @@ export function InstallExtensionDialog({
   );
 
   const safeCompanionUrl = safeHttpsUrl(companion?.url);
+  const installerLinks = useMemo(
+    () =>
+      getCompanionInstallerLinks(
+        platform,
+        companion?.version ?? '2.2.0',
+        companion?.url ?? null,
+        config.companionReleasesUrl,
+      ),
+    [platform, companion?.version, companion?.url, config.companionReleasesUrl],
+  );
+  const primaryInstaller = installerLinks[0] ?? null;
+  const secondaryInstaller = installerLinks[1] ?? null;
 
   return (
     <ModalDialog
@@ -191,9 +204,7 @@ export function InstallExtensionDialog({
             Opens the local Companion App, shows a native OS confirmation dialog for pinned ID{' '}
             <code className="font-mono">{config.extensionId}</code>, and registers the extension via Chrome&apos;s{' '}
             <code className="font-mono">ExtensionInstallForcelist</code> policy (requires Companion{' '}
-            <code className="font-mono">v2.1.0+</code> configured with{' '}
-            <code className="font-mono">--manager-update-url</code> and a signed{' '}
-            <code className="font-mono">.crx</code> / <code className="font-mono">update.xml</code> release).
+            <code className="font-mono">v2.1.0+</code> installed via the one-file installer below).
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <a
@@ -213,30 +224,12 @@ export function InstallExtensionDialog({
           </div>
         </section>
 
-        {/* Option 2 — Run Companion CLI Directly */}
+        {/* Option 2 — Don't have the Companion App yet? (One-File Installer) */}
         <section className="surface-subtle p-4 flex flex-col gap-2.5" aria-labelledby="install-opt-2">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="badge badge-info">Option 2</span>
+            <span className="badge badge-info">Step 1 if new</span>
             <h2 id="install-opt-2" className="m-0 text-sm font-semibold text-[var(--text-primary)]">
-              Run Companion CLI Directly (Fallback)
-            </h2>
-          </div>
-          <p className="m-0 text-xs text-[var(--text-muted)]">
-            If your browser blocks the <code className="font-mono">extmanager://</code> launch prompt, run the Companion host directly in{' '}
-            {isPlatformWindows(platform) ? 'PowerShell' : 'a terminal'}:
-          </p>
-          <div className="code-copy-box">
-            <code className="font-mono">{selfInstallCmd}</code>
-            <CopyButton value={selfInstallCmd} label="Copy Companion self-install command" compact />
-          </div>
-        </section>
-
-        {/* Option 3 — Don't have the Companion App yet? */}
-        <section className="surface-subtle p-4 flex flex-col gap-2.5" aria-labelledby="install-opt-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="badge">Option 3</span>
-            <h2 id="install-opt-3" className="m-0 text-sm font-semibold text-[var(--text-primary)]">
-              Don&apos;t have the Companion App yet?
+              Install the Companion App (One File, No Terminal)
             </h2>
           </div>
 
@@ -244,36 +237,51 @@ export function InstallExtensionDialog({
             <p className="m-0 text-xs text-[var(--text-muted)]">
               Checking latest Companion release for {PLATFORM_LABELS[platform]}…
             </p>
-          ) : isAuthenticated && companion && safeCompanionUrl ? (
+          ) : primaryInstaller ? (
             <div className="flex flex-col gap-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  <code className="badge font-mono">v{companion.version}</code>
-                  <span className="text-[var(--text-muted)]">{PLATFORM_LABELS[platform]}</span>
-                  {companion.size_bytes !== null && (
-                    <span className="text-[var(--text-muted)]">({formatBytes(companion.size_bytes)})</span>
-                  )}
+                <div className="flex flex-col gap-0.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <code className="badge font-mono">v{companion?.version ?? '2.2.0'}</code>
+                    <span className="text-[var(--text-muted)]">{PLATFORM_LABELS[platform]}</span>
+                  </div>
+                  <p className="m-0 text-xs text-[var(--text-muted)]">{primaryInstaller.note}</p>
                 </div>
                 <a
-                  href={safeCompanionUrl}
+                  href={primaryInstaller.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="btn btn-primary btn-sm"
+                  className="btn btn-primary btn-sm shrink-0"
                 >
                   <DownloadIcon className="w-3.5 h-3.5" />
-                  <span>Download v{companion.version}</span>
+                  <span>{primaryInstaller.label}</span>
                 </a>
               </div>
-              <div className="code-copy-box">
-                <span className="text-[var(--text-muted)] font-semibold shrink-0">SHA-256:</span>
-                <code className="font-mono">{companion.sha256}</code>
-                <CopyButton value={companion.sha256} label="Copy Companion SHA-256 checksum" compact />
-              </div>
+              {secondaryInstaller && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-[var(--text-muted)]">{secondaryInstaller.note}</span>
+                  <a
+                    href={secondaryInstaller.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[var(--brand)] font-medium hover:underline"
+                  >
+                    <DownloadIcon className="w-3.5 h-3.5" />
+                    <span>{secondaryInstaller.label}</span>
+                  </a>
+                </div>
+              )}
+              {isPlatformWindows(platform) && (
+                <p className="m-0 text-[11px] text-[var(--text-muted)]">
+                  If Windows SmartScreen shows a warning for the unsigned installer, click{' '}
+                  <strong>More info</strong> &rarr; <strong>Run anyway</strong>.
+                </p>
+              )}
             </div>
           ) : (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="m-0 text-xs text-[var(--text-muted)]">
-                Download the latest Companion App package for {PLATFORM_LABELS[platform]} from GitHub Releases.
+                Download the latest Companion App installer for {PLATFORM_LABELS[platform]} from GitHub Releases.
               </p>
               <a
                 href={config.companionReleasesUrl}
@@ -291,14 +299,39 @@ export function InstallExtensionDialog({
           <details className="border-t border-[var(--border)] pt-2 text-xs">
             <summary className="cursor-pointer font-medium text-[var(--brand)] select-none inline-flex items-center gap-1">
               <TerminalIcon className="w-3.5 h-3.5" />
-              <span>Companion setup command ({isPlatformWindows(platform) ? 'PowerShell' : 'Linux bash'})</span>
+              <span>Advanced: CLI fallback, archive &amp; SHA-256 ({isPlatformWindows(platform) ? 'PowerShell' : 'Linux bash'})</span>
             </summary>
             <div className="mt-2 flex flex-col gap-2">
-              {companionInstallCmd ? (
+              {companion && safeCompanionUrl && (
                 <>
-                  <p className="m-0 text-[var(--text-muted)]">
-                    Extract the downloaded Companion archive and run this command from inside its folder:
-                  </p>
+                  <a
+                    href={safeCompanionUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[var(--brand)] font-medium hover:underline self-start"
+                  >
+                    <DownloadIcon className="w-3.5 h-3.5" />
+                    <span>Self-update / CLI archive ({formatBytes(companion.size_bytes)})</span>
+                  </a>
+                  <div className="code-copy-box">
+                    <span className="text-[var(--text-muted)] font-semibold shrink-0">SHA-256:</span>
+                    <code className="font-mono">{companion.sha256}</code>
+                    <CopyButton value={companion.sha256} label="Copy Companion SHA-256 checksum" compact />
+                  </div>
+                </>
+              )}
+              <div className="text-[var(--text-muted)]">
+                Run the Companion host directly if your browser blocks <code className="font-mono">extmanager://</code>:
+              </div>
+              <div className="code-copy-box">
+                <code className="font-mono">{selfInstallCmd}</code>
+                <CopyButton value={selfInstallCmd} label="Copy Companion self-install command" compact />
+              </div>
+              {companionInstallCmd && (
+                <>
+                  <div className="text-[var(--text-muted)]">
+                    Manual script setup (from extracted archive folder):
+                  </div>
                   <div className="code-copy-box">
                     <code className="font-mono">{companionInstallCmd}</code>
                     <CopyButton
@@ -308,22 +341,17 @@ export function InstallExtensionDialog({
                     />
                   </div>
                 </>
-              ) : (
-                <p className="m-0 text-[var(--text-muted)]">
-                  Open this portal over an <code className="font-mono">https://</code> origin to generate the pre-filled setup command with{' '}
-                  <code className="font-mono">--api-base-url</code>.
-                </p>
               )}
             </div>
           </details>
         </section>
 
-        {/* Option 4 — Manual Unpacked Install */}
-        <section className="surface-subtle p-4 flex flex-col gap-2.5" aria-labelledby="install-opt-4">
+        {/* Option 2 — Manual Unpacked Install */}
+        <section className="surface-subtle p-4 flex flex-col gap-2.5" aria-labelledby="install-opt-manual">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="badge badge-success">Option 4</span>
-              <h2 id="install-opt-4" className="m-0 text-sm font-semibold text-[var(--text-primary)]">
+              <span className="badge badge-success">Option 2</span>
+              <h2 id="install-opt-manual" className="m-0 text-sm font-semibold text-[var(--text-primary)]">
                 Manual Unpacked Install (Works Immediately)
               </h2>
             </div>
@@ -371,7 +399,7 @@ export function InstallExtensionDialog({
             <strong>Windows Enterprise Policy Note:</strong> On unmanaged Windows Chrome (not AD-joined, Azure AD-MDM, or CBCM-enrolled), off-store{' '}
             <code className="font-mono">update.xml</code>{' '}
             <code className="font-mono">ExtensionInstallForcelist</code> entries are ignored. Use{' '}
-            <strong>Manual Unpacked</strong> (Option 4) until the extension is published as Unlisted on the Chrome Web Store.
+            <strong>Manual Unpacked</strong> (Option 2) until the extension is published as Unlisted on the Chrome Web Store.
           </span>
         </div>
       </div>

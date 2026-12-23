@@ -177,3 +177,62 @@ def request_consent(
             raise ConsentUnavailableError("Failed to display tkinter consent dialog")
 
     raise ConsentUnavailableError(f"Unsupported consent UI backend: {ui}")
+
+
+def show_notice_dialog(
+    title: str,
+    message: str,
+    *,
+    is_error: bool = False,
+    backend: Optional[str] = None,
+) -> bool:
+    """Display a sanitized informational or error dialog if a native GUI backend exists.
+
+    Never raises; returns True if a dialog was shown, False otherwise.
+    """
+    ui = backend if backend is not None else detect_consent_ui()
+    if ui == "none":
+        return False
+
+    clean_title = _clean_line(title, 120)
+    clean_body = "\n".join(_clean_line(line, 240) for line in str(message).splitlines()[:10])
+
+    if ui == "win32":
+        try:
+            import ctypes  # pylint: disable=import-outside-toplevel
+
+            icon = 0x00000010 if is_error else 0x00000040  # MB_ICONERROR / MB_ICONINFORMATION
+            ctypes.windll.user32.MessageBoxW(0, clean_body, clean_title, icon | _MB_TOPMOST)  # type: ignore[attr-defined]
+            return True
+        except Exception:  # pylint: disable=broad-except
+            return False
+
+    if ui == "zenity":
+        try:
+            kind = "--error" if is_error else "--info"
+            subprocess.run(
+                ["zenity", kind, "--no-markup", "--title", clean_title, "--text", clean_body],
+                shell=False,
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            return True
+        except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+            return False
+
+    if ui == "kdialog":
+        try:
+            kind = "--error" if is_error else "--msgbox"
+            subprocess.run(
+                ["kdialog", "--title", clean_title, kind, clean_body],
+                shell=False,
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            return True
+        except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+            return False
+
+    return False

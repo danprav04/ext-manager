@@ -31,6 +31,7 @@ import {
   buildVerifyCommand,
   detectClientPlatform,
   formatBytes,
+  getCompanionInstallerLinks,
   isCwsUpdateUrl,
   safeHttpsUrl,
   shortenMiddle,
@@ -161,6 +162,12 @@ export function CatalogTab({ onOpenInstallExtension }: CatalogTabProps = {}) {
   }, [items, typeFilter, query]);
 
   const safeCompanionUrl = safeHttpsUrl(companion?.url);
+  const installerLinks = useMemo(
+    () => (companion ? getCompanionInstallerLinks(platform, companion.version, companion.url) : []),
+    [platform, companion],
+  );
+  const primaryInstaller = installerLinks[0] ?? null;
+  const secondaryInstaller = installerLinks[1] ?? null;
   const companionVerifyCmd = companion
     ? buildVerifyCommand(platform, companionFilenameFromUrl(companion.url, platform))
     : '';
@@ -232,7 +239,9 @@ export function CatalogTab({ onOpenInstallExtension }: CatalogTabProps = {}) {
                 {companionLoading
                   ? 'Checking latest companion release…'
                   : companion
-                    ? `Verified local helper for one-click installs (${formatBytes(companion.size_bytes)}).`
+                    ? primaryInstaller
+                      ? primaryInstaller.note
+                      : `Verified local helper for one-click installs (${formatBytes(companion.size_bytes)}).`
                     : `No Companion release published for ${PLATFORM_LABELS[platform]} yet. You can still use the manual downloads and checksums below.`}
               </p>
             </div>
@@ -249,32 +258,75 @@ export function CatalogTab({ onOpenInstallExtension }: CatalogTabProps = {}) {
                 <span>Install Extension</span>
               </button>
             )}
-            {companion && safeCompanionUrl && (
+            {primaryInstaller ? (
               <a
-                href={safeCompanionUrl}
+                href={primaryInstaller.url}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="btn btn-primary btn-sm"
               >
                 <DownloadIcon className="w-4 h-4" />
-                <span>Download v{companion.version}</span>
+                <span>{primaryInstaller.label}</span>
               </a>
+            ) : (
+              companion &&
+              safeCompanionUrl && (
+                <a
+                  href={safeCompanionUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-primary btn-sm"
+                >
+                  <DownloadIcon className="w-4 h-4" />
+                  <span>Download v{companion.version}</span>
+                </a>
+              )
             )}
           </div>
         </div>
 
         {companion && (
           <div className="flex flex-col gap-2 pt-2 border-t border-[var(--border)]">
-            <div className="code-copy-box">
-              <span className="text-[var(--text-muted)] font-semibold shrink-0">SHA-256:</span>
-              <code className="font-mono">{companion.sha256}</code>
-              <CopyButton value={companion.sha256} label="Copy Companion SHA-256 checksum" compact />
-            </div>
+            {secondaryInstaller && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[var(--text-muted)]">{secondaryInstaller.note}</span>
+                <a
+                  href={secondaryInstaller.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[var(--brand)] font-medium hover:underline"
+                >
+                  <DownloadIcon className="w-3.5 h-3.5" />
+                  <span>{secondaryInstaller.label}</span>
+                </a>
+              </div>
+            )}
+            {isPlatformWindows(platform) && (
+              <p className="m-0 text-[11px] text-[var(--text-muted)]">
+                If Windows SmartScreen appears on the unsigned installer, click <strong>More info</strong> &rarr; <strong>Run anyway</strong>.
+              </p>
+            )}
             <details className="text-xs">
               <summary className="cursor-pointer font-medium text-[var(--brand)] select-none">
-                Verify checksum &amp; release notes
+                Advanced: archive download, SHA-256 &amp; release notes
               </summary>
               <div className="mt-2 flex flex-col gap-2">
+                {safeCompanionUrl && (
+                  <a
+                    href={safeCompanionUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[var(--brand)] font-medium hover:underline self-start"
+                  >
+                    <DownloadIcon className="w-3.5 h-3.5" />
+                    <span>Self-update / CLI archive ({formatBytes(companion.size_bytes)})</span>
+                  </a>
+                )}
+                <div className="code-copy-box">
+                  <span className="text-[var(--text-muted)] font-semibold shrink-0">SHA-256:</span>
+                  <code className="font-mono">{companion.sha256}</code>
+                  <CopyButton value={companion.sha256} label="Copy Companion SHA-256 checksum" compact />
+                </div>
                 <div className="code-copy-box">
                   <code className="font-mono">{companionVerifyCmd}</code>
                   <CopyButton value={companionVerifyCmd} label="Copy Companion verify command" compact />

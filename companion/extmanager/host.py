@@ -31,7 +31,12 @@ from .config import (
     redact_secrets,
     verify_linux_owned_by_root_not_writable,
 )
-from .consent import ConsentUnavailableError, detect_consent_ui, request_consent
+from .consent import (
+    ConsentUnavailableError,
+    detect_consent_ui,
+    request_consent,
+    show_notice_dialog,
+)
 from .downloader import DownloadError, download_and_verify
 from .installer import (
     InstallError,
@@ -133,10 +138,11 @@ def configure_logger(log_path: Optional[str] = None) -> logging.Logger:
     except OSError:
         logger.addHandler(logging.NullHandler())
 
-    stderr_handler = logging.StreamHandler(sys.stderr)
-    stderr_handler.setFormatter(formatter)
-    stderr_handler.addFilter(redactor)
-    logger.addHandler(stderr_handler)
+    if sys.stderr is not None:
+        stderr_handler = logging.StreamHandler(sys.stderr)
+        stderr_handler.setFormatter(formatter)
+        stderr_handler.addFilter(redactor)
+        logger.addHandler(stderr_handler)
     return logger
 
 
@@ -1106,16 +1112,25 @@ def parse_install_manager_uri(raw_uri: object) -> bool:
 def _report_cli_result(res: Dict[str, Any], *, is_uri: bool) -> int:
     if res.get("ok"):
         changed = res.get("changed", False)
-        sys.stderr.write(
+        msg = (
             f"ExtManager extension policy {'installed' if changed else 'already present'}. "
-            "Reload chrome://policy in Chrome.\n"
+            "Reload chrome://policy (or restart Chrome) to see the extension."
         )
+        if sys.stderr is not None:
+            sys.stderr.write(msg + "\n")
+        if is_uri:
+            show_notice_dialog("ExtManager Companion", msg, is_error=False)
         return 0
     err_code = str(res.get("error") or "INTERNAL")
     message = str(res.get("message") or "Operation failed")
-    sys.stderr.write(f"Error ({err_code}): {message}\n")
-    if is_uri:
-        return ERROR_TO_EXIT_CODE.get(err_code, 1)
+    if sys.stderr is not None:
+        sys.stderr.write(f"Error ({err_code}): {message}\n")
+    if is_uri and err_code != "CONSENT_DENIED":
+        show_notice_dialog(
+            "ExtManager Companion — Install Failed",
+            f"{message}\n(Code: {err_code})",
+            is_error=True,
+        )
     return ERROR_TO_EXIT_CODE.get(err_code, 1)
 
 
@@ -1133,10 +1148,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     if len(args) == 2 and args[0] == "--handle-uri":
         if not parse_install_manager_uri(args[1]):
             host.logger.warning("Rejected unsupported or parameterized extmanager URI")
-            sys.stderr.write("Error (INVALID_REQUEST): Unsupported URI\n")
+            if sys.stderr is not None:
+                sys.stderr.write("Error (INVALID_REQUEST): Unsupported URI\n")
+            show_notice_dialog(
+                "ExtManager Companion",
+                "Unsupported extmanager:// link was rejected.",
+                is_error=True,
+            )
             return ERROR_TO_EXIT_CODE["INVALID_REQUEST"]
         res = host.handle_install_manager(allow_tty_consent=False)
         return _report_cli_result(res, is_uri=True)
 
-    sys.stderr.write("Error (INVALID_REQUEST): Unsupported command-line arguments\n")
+    if sys.stderr is not None:
+        sys.stderr.write("Error (INVALID_REQUEST): Unsupported command-line arguments\n")
     return ERROR_TO_EXIT_CODE["INVALID_REQUEST"]
