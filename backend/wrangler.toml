@@ -50,7 +50,7 @@ head_sampling_rate = 0.05
 [vars]
 PUBLIC_BASE_URL = "https://tools.danprav.me"
 ADMIN_WEB_ORIGIN = "https://tools.danprav.me"
-MANAGER_EXTENSION_ID = ""
+MANAGER_EXTENSION_ID = "afodnennijlgmgbbjfmcbhhgcpcdjmlk"
 ALLOWED_EMAIL_DOMAINS = ""
 AUDIT_RETENTION_DAYS = "365"
 R2_PUBLIC_HOST = ""

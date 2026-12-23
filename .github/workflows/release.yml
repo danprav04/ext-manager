@@ -1,0 +1,134 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing or new release tag (e.g. v2.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Determine versions & tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          COMP_VER="$(python3 -c 'import sys; sys.path.insert(0, "companion"); import extmanager; print(extmanager.__version__)')"
+          EXT_VER="$(node -p 'require("./extension/package.json").version')"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "comp_ver=${COMP_VER}" >> "$GITHUB_OUTPUT"
+          echo "ext_ver=${EXT_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Manager Chrome Extension
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://tools.danprav.me' }}
+          VITE_ADMIN_WEB_URL: ${{ vars.VITE_ADMIN_WEB_URL || 'https://tools.danprav.me' }}
+          VITE_COMPANION_RELEASES_URL: https://github.com/${{ github.repository }}/releases/latest
+          EXTENSION_PUBLIC_KEY: ${{ vars.EXTENSION_PUBLIC_KEY || 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAobH4P4QlKuw6rmPHUf7pur3VIv5I6j6MkvtKEE/c6dVF3FwCV76FYIwV9zhaB5x2cuJ7bi/N1NA1ZMeVzslwC62yIMiZnl2IJ0Tt/yfUU5zOfYcRKmBpjZqfAzt3+/zhcTyvn7J9MToOVLbF/+rXBfpd0+oUH9qfm/ySE/NZmXhtqPS/4yMBE4/kdK5xfDSOSCREnkebDPHpjzbNsULxBWXDX94m65NixYw3PNpCguJ3/0z7OLbPncz5bZUzHLZep7yXw29KmNwitQ/uTxLQWnTyk57Dx9xhvGR7CwwL3jMIQwEEdnIkae7Yl0RYll1BnQ3+UmTFiiCQMwt+hM1QcwIDAQAB' }}
+        run: pnpm --filter @extmanager/extension build
+
+      - name: Package Companion & Extension assets
+        env:
+          COMP_VER: ${{ steps.meta.outputs.comp_ver }}
+          EXT_VER: ${{ steps.meta.outputs.ext_ver }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets stage-companion/companion
+          cp -a companion/ext_manager_host.py companion/install_linux.sh companion/install_windows.ps1 \
+                companion/README.md companion/manifest companion/polkit companion/extmanager \
+                stage-companion/companion/
+          find stage-companion -name '__pycache__' -type d -exec rm -rf {} +
+          find stage-companion -name '*.pyc' -delete
+
+          tar -C stage-companion -czf "release-assets/extmanager-companion-${COMP_VER}-linux-x64.tar.gz" companion
+          cp "release-assets/extmanager-companion-${COMP_VER}-linux-x64.tar.gz" \
+             "release-assets/extmanager-companion-${COMP_VER}-linux-arm64.tar.gz"
+
+          python3 - <<PY
+          import os, zipfile
+          def zip_dir(src, dest):
+              with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
+                  for dp, _, files in os.walk(src):
+                      for fn in sorted(files):
+                          fp = os.path.join(dp, fn)
+                          zf.write(fp, os.path.relpath(fp, src))
+          zip_dir("stage-companion", f"release-assets/extmanager-companion-{os.environ['COMP_VER']}-win-x64.zip")
+          zip_dir("extension/dist", f"release-assets/extmanager-extension-{os.environ['EXT_VER']}.zip")
+          PY
+          cp "release-assets/extmanager-companion-${COMP_VER}-win-x64.zip" \
+             "release-assets/extmanager-companion-${COMP_VER}-win-arm64.zip"
+
+          (cd release-assets && sha256sum extmanager-* > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          COMP_VER: ${{ steps.meta.outputs.comp_ver }}
+          EXT_VER: ${{ steps.meta.outputs.ext_ver }}
+        run: |
+          set -euo pipefail
+          cat > /tmp/notes.md <<EOF
+          **ExtManager** release — Companion Host (\`v${COMP_VER}\`) and Manager Chrome Extension (\`v${EXT_VER}\`), built for **https://tools.danprav.me**.
+
+          ### Assets
+          - \`extmanager-companion-${COMP_VER}-linux-x64.tar.gz\` / \`linux-arm64.tar.gz\`
+          - \`extmanager-companion-${COMP_VER}-win-x64.zip\` / \`win-arm64.zip\`
+          - \`extmanager-extension-${EXT_VER}.zip\` — pinned Extension ID \`afodnennijlgmgbbjfmcbhhgcpcdjmlk\`
+          - \`SHA256SUMS.txt\`
+
+          ### Companion Quick Install
+          **Linux:**
+          \`\`\`bash
+          tar -xzf extmanager-companion-${COMP_VER}-linux-x64.tar.gz
+          cd companion
+          ./install_linux.sh \\
+            --extension-id afodnennijlgmgbbjfmcbhhgcpcdjmlk \\
+            --signing-pubkey "k20261223:1jS56j1O07Fd7JUxXbBWnrt75o2uSRnUHBr+9KrlccI=" \\
+            --api-base-url https://tools.danprav.me
+          \`\`\`
+          **Windows (PowerShell):**
+          \`\`\`powershell
+          Expand-Archive .\\extmanager-companion-${COMP_VER}-win-x64.zip -DestinationPath .\\extmanager-companion
+          powershell -ExecutionPolicy Bypass -File .\\extmanager-companion\\companion\\install_windows.ps1 \`
+            -ExtensionId afodnennijlgmgbbjfmcbhhgcpcdjmlk \`
+            -SigningPubkey "k20261223:1jS56j1O07Fd7JUxXbBWnrt75o2uSRnUHBr+9KrlccI=" \`
+            -ApiBaseUrl https://tools.danprav.me
+          \`\`\`
+          EOF
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber release-assets/*
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file /tmp/notes.md
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "ExtManager ${TAG} — Companion & Extension" \
+              --notes-file /tmp/notes.md \
+              release-assets/*
+          fi
