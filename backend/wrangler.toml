@@ -39,18 +39,18 @@ enabled = true
 head_sampling_rate = 0.05
 
 # Non-secret runtime configuration.
-# Secrets MUST be set via `wrangler secret put` (never committed here):
+# Secrets & private deployment bindings MUST be set via `wrangler secret put` (never committed here):
+#   - GOOGLE_CLIENT_ID         (from Google Cloud Console -> Google Auth Platform -> Clients)
 #   - GOOGLE_CLIENT_SECRET
+#   - ADMIN_EMAIL              (email auto-promoted to 'admin' on first login)
 #   - JWT_SECRET               (e.g. `openssl rand -base64 32`)
 #   - MASTER_ENCRYPTION_KEY    (MUST be base64 of exactly 32 random bytes: `openssl rand -base64 32`)
 #   - SIGNING_PRIVATE_KEY      (base64 PKCS#8 DER Ed25519 key: `node scripts/gen-signing-key.mjs`)
 #   - GITHUB_TOKEN             (optional; avoids 60 req/h anonymous GitHub API limit in Release Importer)
 [vars]
-GOOGLE_CLIENT_ID = ""
 PUBLIC_BASE_URL = "https://tools.danprav.me"
 ADMIN_WEB_ORIGIN = "https://tools.danprav.me"
 MANAGER_EXTENSION_ID = ""
-ADMIN_EMAIL = ""
 ALLOWED_EMAIL_DOMAINS = ""
 AUDIT_RETENTION_DAYS = "365"
 R2_PUBLIC_HOST = ""
