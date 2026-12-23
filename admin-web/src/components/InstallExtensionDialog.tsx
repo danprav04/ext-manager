@@ -152,7 +152,7 @@ export function InstallExtensionDialog({
     () =>
       getCompanionInstallerLinks(
         platform,
-        companion?.version ?? '2.2.0',
+        companion?.version ?? '2.3.0',
         companion?.url ?? null,
         config.companionReleasesUrl,
       ),
@@ -242,7 +242,7 @@ export function InstallExtensionDialog({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-col gap-0.5 min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    <code className="badge font-mono">v{companion?.version ?? '2.2.0'}</code>
+                    <code className="badge font-mono">v{companion?.version ?? '2.3.0'}</code>
                     <span className="text-[var(--text-muted)]">{PLATFORM_LABELS[platform]}</span>
                   </div>
                   <p className="m-0 text-xs text-[var(--text-muted)]">{primaryInstaller.note}</p>
@@ -273,8 +273,7 @@ export function InstallExtensionDialog({
               )}
               {isPlatformWindows(platform) && (
                 <p className="m-0 text-[11px] text-[var(--text-muted)]">
-                  If Windows SmartScreen shows a warning for the unsigned installer, click{' '}
-                  <strong>More info</strong> &rarr; <strong>Run anyway</strong>.
+                  The Windows installer enrolls Chrome into <strong>ExtManager</strong> (free Chrome Enterprise Core — Chrome will show <em>&ldquo;Managed by your organization&rdquo;</em>) so extensions install in 1 click without Developer Mode. <strong>Fully close and reopen Chrome once</strong> after installing. If SmartScreen warns for the unsigned installer, click <strong>More info</strong> &rarr; <strong>Run anyway</strong>.
                 </p>
               )}
             </div>
@@ -396,10 +395,7 @@ export function InstallExtensionDialog({
         <div className="alert alert-warning text-xs">
           <AlertTriangleIcon className="w-4 h-4 shrink-0 mt-0.5" />
           <span>
-            <strong>Windows Enterprise Policy Note:</strong> On unmanaged Windows Chrome (not AD-joined, Azure AD-MDM, or CBCM-enrolled), off-store{' '}
-            <code className="font-mono">update.xml</code>{' '}
-            <code className="font-mono">ExtensionInstallForcelist</code> entries are ignored. Use{' '}
-            <strong>Manual Unpacked</strong> (Option 2) until the extension is published as Unlisted on the Chrome Web Store.
+            <strong>Windows Notice:</strong> Off-store <code className="font-mono">update.xml</code> extensions require managed Chrome on Windows. The single-file Windows installer enrolls Chrome into <strong>ExtManager</strong> (free Chrome Enterprise Core), which displays <em>&ldquo;Managed by your organization&rdquo;</em> in Chrome&apos;s menu. Fully close and reopen Chrome once after installing. If you prefer an unmanaged browser, use <strong>Manual Unpacked</strong> (Option 2).
           </span>
         </div>
       </div>

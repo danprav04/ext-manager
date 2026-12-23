@@ -36,6 +36,9 @@ param(
     [Parameter(ParameterSetName = 'Install', Mandatory = $false)]
     [string]$ManagerUpdateUrl = '',
 
+    [Parameter(ParameterSetName = 'Install', Mandatory = $false)]
+    [string]$CbcmEnrollmentToken = '',
+
     [Parameter(ParameterSetName = 'Uninstall', Mandatory = $true)]
     [switch]$Uninstall
 )
@@ -143,6 +146,9 @@ if (-not (Test-IsAdministrator)) {
         }
         if ($ManagerUpdateUrl) {
             $cmdParts.Add("-ManagerUpdateUrl $(Quote-PsSingleLiteral $ManagerUpdateUrl)")
+        }
+        if ($CbcmEnrollmentToken) {
+            $cmdParts.Add("-CbcmEnrollmentToken $(Quote-PsSingleLiteral $CbcmEnrollmentToken)")
         }
     }
 
@@ -326,9 +332,21 @@ foreach ($protoKey in @($HklmProtoKeyPath, $HkcuProtoKeyPath)) {
     Set-ItemProperty -Path $cmdKey -Name '(Default)' -Value $ProtoCommand
 }
 
+# Optionally enroll Windows Chrome into Chrome Enterprise Core (CBCM) so off-store ExtensionInstallForcelist is honored.
+$NormalizedCbcmToken = $CbcmEnrollmentToken.Trim()
+if ($NormalizedCbcmToken) {
+    if ($NormalizedCbcmToken -notmatch '^[A-Za-z0-9._-]{8,256}$') {
+        throw 'Invalid -CbcmEnrollmentToken format (expected 8-256 characters of A-Za-z0-9._-).'
+    }
+    $PolicyKeyPath = 'HKLM:\SOFTWARE\Policies\Google\Chrome'
+    New-Item -Path $PolicyKeyPath -Force | Out-Null
+    Set-ItemProperty -Path $PolicyKeyPath -Name 'CloudManagementEnrollmentToken' -Value $NormalizedCbcmToken -Type String
+    Write-Output "Configured HKLM:\SOFTWARE\Policies\Google\Chrome\CloudManagementEnrollmentToken (length=$($NormalizedCbcmToken.Length))"
+}
+
 Write-Output "Installed ExtManager companion v2 to $InstallDir"
 Write-Output "Using Python: $PythonExe"
 Write-Output "Registered $HklmKeyPath and $HkcuKeyPath -> $ManifestPath"
 Write-Output "Registered extmanager:// protocol handler -> $ProtoCommand"
-Write-Output 'Reload policies at chrome://policy after installing an extension.'
-Write-Output 'IMPORTANT: On Windows, Chrome only honours non-Web-Store ExtensionInstallForcelist entries on domain-joined, Azure AD-joined, or CBCM-enrolled devices (CWS unlisted URLs work everywhere).'
+Write-Output 'Fully close and reopen Chrome once (or reload chrome://policy) after installing an extension.'
+Write-Output 'NOTE: On Windows, Chrome only honours non-Web-Store ExtensionInstallForcelist entries on domain-joined, Azure AD-joined, or CBCM-enrolled devices (CWS unlisted URLs work everywhere).'

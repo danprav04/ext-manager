@@ -1114,7 +1114,7 @@ def _report_cli_result(res: Dict[str, Any], *, is_uri: bool) -> int:
         changed = res.get("changed", False)
         msg = (
             f"ExtManager extension policy {'installed' if changed else 'already present'}. "
-            "Reload chrome://policy (or restart Chrome) to see the extension."
+            "Fully close and reopen Chrome once (or reload chrome://policy) to see the extension."
         )
         if sys.stderr is not None:
             sys.stderr.write(msg + "\n")

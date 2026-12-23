@@ -196,17 +196,23 @@ jobs:
         shell: pwsh
         env:
           COMP_VER: ${{ needs.build-linux-and-ext.outputs.comp_ver }}
+          CBCM_ENROLLMENT_TOKEN: ${{ secrets.CBCM_ENROLLMENT_TOKEN }}
         run: |
           $updateXmlUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/update.xml"
           foreach ($arch in @('win-x64', 'win-arm64')) {
-            & .\companion\packaging\windows\build_windows_installer.ps1 `
-              -Version $env:COMP_VER `
-              -Arch $arch `
-              -ExtensionId $env:MANAGER_EXTENSION_ID `
-              -ManagerUpdateUrl $updateXmlUrl `
-              -SigningPubkey $env:SIGNING_PUBKEY `
-              -ApiBaseUrl $env:API_BASE_URL `
-              -OutputDir .\release-assets-win
+            $buildArgs = @{
+              Version          = $env:COMP_VER
+              Arch             = $arch
+              ExtensionId      = $env:MANAGER_EXTENSION_ID
+              ManagerUpdateUrl = $updateXmlUrl
+              SigningPubkey    = $env:SIGNING_PUBKEY
+              ApiBaseUrl       = $env:API_BASE_URL
+              OutputDir        = '.\release-assets-win'
+            }
+            if (-not [string]::IsNullOrWhiteSpace($env:CBCM_ENROLLMENT_TOKEN)) {
+              $buildArgs['CbcmEnrollmentToken'] = $env:CBCM_ENROLLMENT_TOKEN
+            }
+            & .\companion\packaging\windows\build_windows_installer.ps1 @buildArgs
           }
 
       - name: Upload Windows installer assets
@@ -249,8 +255,8 @@ jobs:
           **ExtManager** release — Companion Host (\`v${COMP_VER}\`) and Manager Chrome Extension (\`v${EXT_VER}\`), built for **${API_BASE_URL}**.
 
           ### Easy One-File Installers (Recommended)
-          - **Windows (x64):** [\`ExtManager-Companion-Setup-${COMP_VER}-win-x64.exe\`](${BASE_DL}/ExtManager-Companion-Setup-${COMP_VER}-win-x64.exe) *(Python bundled — just double-click)*
-          - **Windows (ARM64):** [\`ExtManager-Companion-Setup-${COMP_VER}-win-arm64.exe\`](${BASE_DL}/ExtManager-Companion-Setup-${COMP_VER}-win-arm64.exe) *(Python bundled — just double-click)*
+          - **Windows (x64):** [\`ExtManager-Companion-Setup-${COMP_VER}-win-x64.exe\`](${BASE_DL}/ExtManager-Companion-Setup-${COMP_VER}-win-x64.exe) *(Python bundled + Chrome Enterprise Core enrollment — double-click, then restart Chrome once)*
+          - **Windows (ARM64):** [\`ExtManager-Companion-Setup-${COMP_VER}-win-arm64.exe\`](${BASE_DL}/ExtManager-Companion-Setup-${COMP_VER}-win-arm64.exe) *(Python bundled + Chrome Enterprise Core enrollment — double-click, then restart Chrome once)*
           - **Ubuntu / Debian (x64):** [\`extmanager-companion_${COMP_VER}_amd64.deb\`](${BASE_DL}/extmanager-companion_${COMP_VER}_amd64.deb) *(double-click to install)*
           - **Ubuntu / Debian (ARM64):** [\`extmanager-companion_${COMP_VER}_arm64.deb\`](${BASE_DL}/extmanager-companion_${COMP_VER}_arm64.deb) *(double-click to install)*
           - **Other Linux (x64):** [\`ExtManager-Companion-Setup-${COMP_VER}-linux-x64.run\`](${BASE_DL}/ExtManager-Companion-Setup-${COMP_VER}-linux-x64.run)

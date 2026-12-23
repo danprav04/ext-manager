@@ -22,6 +22,7 @@
 #ifndef ApiBaseUrl
   #define ApiBaseUrl "https://tools.danprav.me"
 #endif
+#define CbcmEnrollmentToken GetEnv("EXTMGR_CBCM_TOKEN")
 
 [Setup]
 AppId={{7A9B2F40-6C8E-4F1D-9E5A-2D3F8B6A1C01}
@@ -68,10 +69,18 @@ Root: HKLM; Subkey: "Software\Classes\extmanager\shell\open\command"; ValueType:
 Root: HKCU; Subkey: "Software\Classes\extmanager"; ValueType: string; ValueName: ""; ValueData: "URL:ExtManager Companion Protocol"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\extmanager"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\extmanager\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\python\pythonw.exe"" -I ""{app}\ext_manager_host.py"" --handle-uri ""%1"""
+#if CbcmEnrollmentToken != ""
+; Chrome Enterprise Core (CBCM) enrollment token so Windows Chrome honors off-store ExtensionInstallForcelist
+Root: HKLM; Subkey: "SOFTWARE\Policies\Google\Chrome"; ValueType: string; ValueName: "CloudManagementEnrollmentToken"; ValueData: "{#CbcmEnrollmentToken}"; Flags: uninsdeletevalue
+#endif
 
 [Run]
 Filename: "{app}\python\python.exe"; Parameters: "-I ""{app}\configure_windows.py"" --install-dir ""{app}"" --python-exe ""{app}\python\python.exe"" --extension-id ""{#ExtensionId}"" --manager-update-url ""{#ManagerUpdateUrl}"" --signing-pubkey ""{#SigningPubkey}"" --api-base-url ""{#ApiBaseUrl}"""; StatusMsg: "Configuring ExtManager Companion..."; Flags: runhidden waituntilterminated
+#if CbcmEnrollmentToken != ""
+Filename: "{app}\python\pythonw.exe"; Parameters: "-I ""{app}\ext_manager_host.py"" --handle-uri ""extmanager://install-manager"""; Description: "Install the ExtManager Chrome Extension now (fully close and reopen Chrome once afterwards)"; Flags: postinstall skipifsilent nowait
+#else
 Filename: "{app}\python\pythonw.exe"; Parameters: "-I ""{app}\ext_manager_host.py"" --handle-uri ""extmanager://install-manager"""; Description: "Install the ExtManager Chrome Extension now (domain/MDM-managed Chrome only; otherwise use Manual Unpacked)"; Flags: postinstall skipifsilent unchecked nowait
+#endif
 
 [UninstallDelete]
 Type: files; Name: "{app}\config.json"

@@ -29,7 +29,10 @@ param(
     [string]$ApiBaseUrl,
 
     [Parameter(Mandatory = $true)]
-    [string]$OutputDir
+    [string]$OutputDir,
+
+    [Parameter(Mandatory = $false)]
+    [string]$CbcmEnrollmentToken = ''
 )
 
 Set-StrictMode -Version Latest
@@ -96,6 +99,16 @@ try {
     Copy-Item -LiteralPath (Join-Path $ScriptDir 'configure_windows.py') -Destination (Join-Path $StageDir 'configure_windows.py') -Force
     Copy-Item -LiteralPath (Join-Path $CompanionDir 'README.md') -Destination (Join-Path $StageDir 'README.md') -Force
 
+    $NormalizedCbcmToken = $CbcmEnrollmentToken.Trim()
+    if ($NormalizedCbcmToken) {
+        if ($NormalizedCbcmToken -notmatch '^[A-Za-z0-9._-]{8,256}$') {
+            throw 'Invalid -CbcmEnrollmentToken format (expected 8-256 characters of A-Za-z0-9._-).'
+        }
+        Write-Output "CBCM enrollment token configured (length=$($NormalizedCbcmToken.Length))."
+    } else {
+        Write-Output 'CBCM enrollment token not configured; building without Chrome Enterprise Core enrollment.'
+    }
+
     $Iscc = Find-Iscc
     Write-Output "Compiling Inno Setup installer for $Arch with $Iscc..."
     $isccArgs = @(
@@ -109,9 +122,24 @@ try {
         "/DApiBaseUrl=$ApiBaseUrl",
         $IssPath
     )
-    & $Iscc @isccArgs
-    if ($LASTEXITCODE -ne 0) {
-        throw "ISCC.exe failed with exit code $LASTEXITCODE"
+    $hadPrevCbcm = Test-Path Env:EXTMGR_CBCM_TOKEN
+    $prevCbcm = if ($hadPrevCbcm) { $env:EXTMGR_CBCM_TOKEN } else { $null }
+    try {
+        if ($NormalizedCbcmToken) {
+            $env:EXTMGR_CBCM_TOKEN = $NormalizedCbcmToken
+        } else {
+            Remove-Item Env:EXTMGR_CBCM_TOKEN -ErrorAction SilentlyContinue
+        }
+        & $Iscc @isccArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "ISCC.exe failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        if ($hadPrevCbcm) {
+            $env:EXTMGR_CBCM_TOKEN = $prevCbcm
+        } else {
+            Remove-Item Env:EXTMGR_CBCM_TOKEN -ErrorAction SilentlyContinue
+        }
     }
     Write-Output "Built $AbsOut\ExtManager-Companion-Setup-$Version-$Arch.exe"
 } finally {
