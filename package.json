@@ -1,0 +1,13 @@
+{
+  "name": "ext-manager",
+  "private": true,
+  "packageManager": "pnpm@9.15.0",
+  "scripts": {
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "build:admin": "pnpm --filter @extmanager/admin-web build",
+    "build:extension": "pnpm --filter @extmanager/extension build",
+    "deploy": "pnpm build:admin && pnpm --filter @extmanager/backend deploy"
+  },
+  "devDependencies": { "typescript": "^5.6.0" }
+}

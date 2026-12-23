@@ -1,0 +1,58 @@
+name = "ext-manager"
+main = "src/index.ts"
+compatibility_date = "2026-12-23"
+
+routes = [
+  { pattern = "tools.danprav.me", custom_domain = true }
+]
+
+# Serve the built admin-web SPA (and public /privacy page) from the same Worker origin
+# so session cookies remain first-party (HttpOnly; Secure; SameSite=Lax).
+[assets]
+directory = "../admin-web/dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/auth/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ext-manager-db"
+database_id = "fb209857-1d82-461d-9159-df9fac5078d3"
+migrations_dir = "migrations"
+
+# Daily cleanup of expired sessions, tool tokens, OAuth states, handoffs, and aged audit logs.
+[triggers]
+crons = ["17 3 * * *"]
+
+# Observability: Workers Logs + Traces enabled; redact query strings so OAuth
+# callback codes/states are not recorded in request logs.
+[observability]
+enabled = true
+redact_query_string = true
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.05
+
+# Non-secret runtime configuration.
+# Secrets MUST be set via `wrangler secret put` (never committed here):
+#   - GOOGLE_CLIENT_SECRET
+#   - JWT_SECRET               (e.g. `openssl rand -base64 32`)
+#   - MASTER_ENCRYPTION_KEY    (MUST be base64 of exactly 32 random bytes: `openssl rand -base64 32`)
+#   - SIGNING_PRIVATE_KEY      (base64 PKCS#8 DER Ed25519 key: `node scripts/gen-signing-key.mjs`)
+#   - GITHUB_TOKEN             (optional; avoids 60 req/h anonymous GitHub API limit in Release Importer)
+[vars]
+GOOGLE_CLIENT_ID = ""
+PUBLIC_BASE_URL = "https://tools.danprav.me"
+ADMIN_WEB_ORIGIN = "https://tools.danprav.me"
+MANAGER_EXTENSION_ID = ""
+ADMIN_EMAIL = ""
+ALLOWED_EMAIL_DOMAINS = ""
+AUDIT_RETENTION_DAYS = "365"
+R2_PUBLIC_HOST = ""
+ALLOWED_GITHUB_OWNERS = ""
+SIGNING_KEY_ID = "k20261223"

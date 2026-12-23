@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta
+      name="description"
+      content="Privacy Policy and Google API Limited Use disclosure for ExtManager / ToolManager."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/privacy.css" />
+    <title>Privacy Policy | ExtManager</title>
+  </head>
+  <body>
+    <main class="page">
+      <nav class="top-nav" aria-label="Primary">
+        <a href="/" class="brand">ExtManager</a>
+        <a href="/" class="back-link">Back to sign in</a>
+      </nav>
+
+      <h1>Privacy Policy</h1>
+      <p class="meta">Effective date: December 23, 2026 &middot; Applies to the ExtManager Web Portal, Chrome Extension, and Companion App.</p>
+
+      <p>
+        ExtManager is an internal software catalog and management service that lets authorized team members view approved Chrome extensions and desktop utility tools, verify checksums, and optionally hand off installations to a locally installed Companion App. We collect only the minimum data needed to authenticate your account, enforce access controls, and maintain a security audit trail.
+      </p>
+
+      <section aria-labelledby="limited-use-heading" class="callout">
+        <span class="callout-label" id="limited-use-heading">Google API Services Limited Use Disclosure</span>
+        <p>
+          The use of information received from Google APIs will adhere to the Chrome Web Store User Data Policy, including the Limited Use requirements.
+        </p>
+      </section>
+
+      <h2>1. Data We Collect</h2>
+      <p>
+        When you sign in with Google, we request only the non-sensitive OAuth scopes <code>openid</code>, <code>email</code>, and <code>profile</code>. We store:
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Data</th>
+            <th scope="col">Purpose</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Email address</strong> (verified by Google, normalized lowercase)</td>
+            <td>Account identity, catalog access control, and administrator role enforcement.</td>
+          </tr>
+          <tr>
+            <td><strong>Display name</strong> and <strong>profile avatar URL</strong></td>
+            <td>Displaying who is signed in inside the portal, extension, and admin access screens.</td>
+          </tr>
+          <tr>
+            <td><strong>Session records</strong> (opaque HMAC-hashed token, client type, IP address, user-agent, sign-in and expiry timestamps)</td>
+            <td>Maintaining authenticated sessions, supporting step-up re-authentication, and allowing administrators to revoke compromised sessions.</td>
+          </tr>
+          <tr>
+            <td><strong>Security audit logs</strong> (actor email, action, target ID, IP address, timestamp, and minimal structured metadata)</td>
+            <td>Tracking sign-ins, access changes, install-ticket issuance, secret reveals/fetches, and administrative changes for security accountability.</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>2. Local Device Inventory Stays On-Device</h2>
+      <p>
+        The ExtManager Chrome Extension uses the <code>management</code> permission solely to compare your browser's installed extensions against the approved catalog and display accurate status badges (Installed, Update available, or Revoked). <strong>Your list of installed Chrome extensions and locally installed desktop apps never leaves your device and is never uploaded to our servers.</strong>
+      </p>
+      <p>
+        When you install or launch a desktop utility tool using the Companion App, installation state is stored locally on your machine (<code>installed_apps.json</code>). The server only records that a short-lived install ticket was issued to your account.
+      </p>
+
+      <h2>3. Secrets &amp; Encrypted Vault</h2>
+      <p>
+        Team secrets managed by administrators are encrypted at rest with AES-GCM. Plaintext values are never stored in browser storage, never included in list responses, and never written to audit logs. Tool-readable secrets are retrieved only via short-lived (10-minute) scoped tokens when an authorized user launches an approved tool.
+      </p>
+
+      <h2>4. Cookies &amp; Browser Storage</h2>
+      <ul>
+        <li>The Web Portal uses a single same-origin <code>HttpOnly</code>, <code>Secure</code>, <code>SameSite=Lax</code> session cookie (<code>em_session</code>) lasting up to 8 hours. No advertising or analytics cookies are used.</li>
+        <li>The Chrome Extension stores its bearer token (up to 7 days, sliding) and the last fetched catalog metadata in extension-local storage so status badges work offline.</li>
+      </ul>
+
+      <h2>5. Third-Party Sharing</h2>
+      <p>
+        We do <strong>not</strong> sell, rent, trade, or share user data with third-party advertisers, analytics vendors, data brokers, or credit-worthiness services. Data is processed exclusively by the organization hosting this ExtManager deployment (Cloudflare Workers and D1 database) and Google Sign-In strictly for authentication.
+      </p>
+
+      <h2>6. Retention &amp; Deletion</h2>
+      <ul>
+        <li><strong>Sessions:</strong> Expired sessions, OAuth state tokens, and handoff codes are purged automatically by a daily scheduled cleanup task. Signing out immediately deletes your session row.</li>
+        <li><strong>Audit logs:</strong> Retained for a configurable window (default: 365 days) for security review, then purged automatically.</li>
+        <li><strong>Account deletion:</strong> Administrators can delete a user account at any time from the Access Control console, which removes the user record, all catalog access grants, and revokes all active sessions immediately.</li>
+      </ul>
+
+      <h2>7. Contact &amp; Data Requests</h2>
+      <p>
+        To request access to your account data, correction of account details, or deletion of your account, contact your organization's ExtManager administrator or IT security team using the support address listed on your organization's internal deployment page or Chrome Web Store listing.
+      </p>
+
+      <footer>
+        ExtManager &middot; Built with least-privilege permissions, strict Content Security Policy, and server-side access control.
+      </footer>
+    </main>
+  </body>
+</html>

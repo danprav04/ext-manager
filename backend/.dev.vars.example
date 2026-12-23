@@ -1,0 +1,42 @@
+# Local development variables for `wrangler dev`.
+# Copy this file to `.dev.vars` (git-ignored) and fill in real values.
+# NEVER commit `.dev.vars` or put secrets in `wrangler.toml`.
+
+# --- Secrets (production: `wrangler secret put <NAME>`) ---
+
+# Google OAuth 2.0 Web Application client secret
+GOOGLE_CLIENT_SECRET="replace-with-google-client-secret"
+
+# Secret used for HMAC-SHA256 hashing of opaque session and tool tokens stored in D1.
+# Generate with: openssl rand -base64 32
+JWT_SECRET="replace-with-openssl-rand-base64-32"
+
+# AES-256-GCM master encryption key for the secrets vault.
+# MUST decode from base64 to EXACTLY 32 bytes.
+# Generate with: openssl rand -base64 32
+MASTER_ENCRYPTION_KEY="replace-with-openssl-rand-base64-32"
+
+# Ed25519 private key (base64 PKCS#8 DER) for signing install & companion-update tickets.
+# Generate keypair + companion public key with: node scripts/gen-signing-key.mjs
+SIGNING_PRIVATE_KEY="replace-with-base64-pkcs8-ed25519-private-key"
+
+# Optional GitHub fine-grained/PAT token for higher rate limits in POST /api/admin/github/import.
+# Public read-only access is sufficient for public repositories.
+GITHUB_TOKEN=""
+
+# --- Variable overrides for local dev ---
+
+GOOGLE_CLIENT_ID="replace-with-google-client-id.apps.googleusercontent.com"
+PUBLIC_BASE_URL="http://localhost:8787"
+ADMIN_WEB_ORIGIN="http://localhost:8787"
+MANAGER_EXTENSION_ID="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ADMIN_EMAIL="admin@example.com"
+# Comma-separated list of allowed Google email domains (empty = allow any verified Google email)
+ALLOWED_EMAIL_DOMAINS=""
+AUDIT_RETENTION_DAYS="365"
+# Optional Cloudflare R2 public hostname (e.g. downloads.example.com)
+R2_PUBLIC_HOST=""
+# Optional comma-separated list of allowed GitHub owners (e.g. my-org,my-team)
+ALLOWED_GITHUB_OWNERS=""
+# Active ticket signing key ID matching companion config.json keyring
+SIGNING_KEY_ID="k1"

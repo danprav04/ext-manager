@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+*.pem
+*.crx
+__pycache__/
+*.pyc
+.env
+.env.local
