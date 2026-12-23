@@ -255,8 +255,8 @@ jobs:
           **ExtManager** release — Companion Host (\`v${COMP_VER}\`) and Manager Chrome Extension (\`v${EXT_VER}\`), built for **${API_BASE_URL}**.
 
           ### Easy One-File Installers (Recommended)
-          - **Windows (x64):** [\`ExtManager-Companion-Setup-${COMP_VER}-win-x64.exe\`](${BASE_DL}/ExtManager-Companion-Setup-${COMP_VER}-win-x64.exe) *(Python bundled + Chrome Enterprise Core enrollment — double-click, then restart Chrome once)*
-          - **Windows (ARM64):** [\`ExtManager-Companion-Setup-${COMP_VER}-win-arm64.exe\`](${BASE_DL}/ExtManager-Companion-Setup-${COMP_VER}-win-arm64.exe) *(Python bundled + Chrome Enterprise Core enrollment — double-click, then restart Chrome once)*
+          - **Windows (x64):** [\`ExtManager-Companion-Setup-${COMP_VER}-win-x64.exe\`](${BASE_DL}/ExtManager-Companion-Setup-${COMP_VER}-win-x64.exe) *(Python bundled + Chrome Enterprise Core enrollment — double-click, then open \`chrome://restart\` once)*
+          - **Windows (ARM64):** [\`ExtManager-Companion-Setup-${COMP_VER}-win-arm64.exe\`](${BASE_DL}/ExtManager-Companion-Setup-${COMP_VER}-win-arm64.exe) *(Python bundled + Chrome Enterprise Core enrollment — double-click, then open \`chrome://restart\` once)*
           - **Ubuntu / Debian (x64):** [\`extmanager-companion_${COMP_VER}_amd64.deb\`](${BASE_DL}/extmanager-companion_${COMP_VER}_amd64.deb) *(double-click to install)*
           - **Ubuntu / Debian (ARM64):** [\`extmanager-companion_${COMP_VER}_arm64.deb\`](${BASE_DL}/extmanager-companion_${COMP_VER}_arm64.deb) *(double-click to install)*
           - **Other Linux (x64):** [\`ExtManager-Companion-Setup-${COMP_VER}-linux-x64.run\`](${BASE_DL}/ExtManager-Companion-Setup-${COMP_VER}-linux-x64.run)

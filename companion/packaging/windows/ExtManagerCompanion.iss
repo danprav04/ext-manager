@@ -77,7 +77,7 @@ Root: HKLM; Subkey: "SOFTWARE\Policies\Google\Chrome"; ValueType: string; ValueN
 [Run]
 Filename: "{app}\python\python.exe"; Parameters: "-I ""{app}\configure_windows.py"" --install-dir ""{app}"" --python-exe ""{app}\python\python.exe"" --extension-id ""{#ExtensionId}"" --manager-update-url ""{#ManagerUpdateUrl}"" --signing-pubkey ""{#SigningPubkey}"" --api-base-url ""{#ApiBaseUrl}"""; StatusMsg: "Configuring ExtManager Companion..."; Flags: runhidden waituntilterminated
 #if CbcmEnrollmentToken != ""
-Filename: "{app}\python\pythonw.exe"; Parameters: "-I ""{app}\ext_manager_host.py"" --handle-uri ""extmanager://install-manager"""; Description: "Install the ExtManager Chrome Extension now (fully close and reopen Chrome once afterwards)"; Flags: postinstall skipifsilent nowait
+Filename: "{app}\python\pythonw.exe"; Parameters: "-I ""{app}\ext_manager_host.py"" --handle-uri ""extmanager://install-manager"""; Description: "Write local ExtensionInstallForcelist fallback (leave unchecked if pushed via Google Admin Console)"; Flags: postinstall skipifsilent unchecked nowait
 #else
 Filename: "{app}\python\pythonw.exe"; Parameters: "-I ""{app}\ext_manager_host.py"" --handle-uri ""extmanager://install-manager"""; Description: "Install the ExtManager Chrome Extension now (domain/MDM-managed Chrome only; otherwise use Manual Unpacked)"; Flags: postinstall skipifsilent unchecked nowait
 #endif

@@ -7,6 +7,7 @@ import json
 import logging
 import logging.handlers
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1109,12 +1110,40 @@ def parse_install_manager_uri(raw_uri: object) -> bool:
     return lowered in ("extmanager://install-manager", "extmanager://install-manager/")
 
 
+_CHROME_ORIGIN_ARG_RE = re.compile(r"^chrome-extension://([a-p]{32})/?$")
+_CHROME_PARENT_WINDOW_ARG_RE = re.compile(r"^--parent-window=[0-9]+$")
+
+
+def is_chrome_native_messaging_argv(
+    args: List[str],
+    expected_extension_id: Optional[str] = None,
+) -> bool:
+    """Return True when argv matches Chrome's native messaging host invocation.
+
+    Chrome passes ``chrome-extension://<id>/`` on all platforms and also
+    ``--parent-window=<decimal hwnd>`` on Windows (0 when called from a service worker).
+    An empty argv is accepted for direct stdio invocation/testing.
+    """
+    if not args:
+        return True
+    if len(args) > 2:
+        return False
+    origin_match = _CHROME_ORIGIN_ARG_RE.fullmatch(args[0])
+    if origin_match is None:
+        return False
+    if expected_extension_id and origin_match.group(1) != expected_extension_id:
+        return False
+    if len(args) == 2 and _CHROME_PARENT_WINDOW_ARG_RE.fullmatch(args[1]) is None:
+        return False
+    return True
+
+
 def _report_cli_result(res: Dict[str, Any], *, is_uri: bool) -> int:
     if res.get("ok"):
         changed = res.get("changed", False)
         msg = (
             f"ExtManager extension policy {'installed' if changed else 'already present'}. "
-            "Fully close and reopen Chrome once (or reload chrome://policy) to see the extension."
+            "Open chrome://restart in Chrome once (to restart background processes) to see the extension."
         )
         if sys.stderr is not None:
             sys.stderr.write(msg + "\n")
@@ -1138,9 +1167,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     """Entrypoint for the native messaging host process and standalone CLI/URI modes."""
     args = list(sys.argv[1:] if argv is None else argv)
     host = NativeHost()
-    if not args:
-        return host.run_loop()
-
     if args == ["--install-manager"]:
         res = host.handle_install_manager(allow_tty_consent=True)
         return _report_cli_result(res, is_uri=False)
@@ -1158,6 +1184,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             return ERROR_TO_EXIT_CODE["INVALID_REQUEST"]
         res = host.handle_install_manager(allow_tty_consent=False)
         return _report_cli_result(res, is_uri=True)
+
+    if is_chrome_native_messaging_argv(args, expected_extension_id=host.manager_extension_id):
+        return host.run_loop()
 
     if sys.stderr is not None:
         sys.stderr.write("Error (INVALID_REQUEST): Unsupported command-line arguments\n")

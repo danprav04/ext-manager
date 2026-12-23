@@ -16,7 +16,12 @@ if _COMPANION_DIR not in sys.path:
 
 from extmanager import __version__  # noqa: E402
 from extmanager.config import ConfigError, ERROR_TO_EXIT_CODE, EXIT_OK_CHANGED, parse_config  # noqa: E402
-from extmanager.host import NativeHost, main as host_main, parse_install_manager_uri  # noqa: E402
+from extmanager.host import (  # noqa: E402
+    NativeHost,
+    is_chrome_native_messaging_argv,
+    main as host_main,
+    parse_install_manager_uri,
+)
 from extmanager.policy_helper import (  # noqa: E402
     _parse_linux_argv,
     _read_windows_request_file,
@@ -45,7 +50,7 @@ def _base_config(**overrides):
 
 class TestInstallManagerFlow(unittest.TestCase):
     def test_version_bumped(self) -> None:
-        self.assertEqual(__version__, "2.3.0")
+        self.assertEqual(__version__, "2.3.1")
 
     def test_parse_config_manager_fields(self) -> None:
         cfg = parse_config(_base_config())
@@ -188,6 +193,54 @@ class TestInstallManagerFlow(unittest.TestCase):
                     rc_bad_arg = host_main(["--unknown"])
             self.assertEqual(rc_bad_uri, ERROR_TO_EXIT_CODE["INVALID_REQUEST"])
             self.assertEqual(rc_bad_arg, ERROR_TO_EXIT_CODE["INVALID_REQUEST"])
+
+    def test_chrome_native_messaging_argv(self) -> None:
+        self.assertTrue(is_chrome_native_messaging_argv([], VALID_ID))
+        self.assertTrue(is_chrome_native_messaging_argv([f"chrome-extension://{VALID_ID}/"], VALID_ID))
+        self.assertTrue(is_chrome_native_messaging_argv([f"chrome-extension://{VALID_ID}"], VALID_ID))
+        self.assertTrue(
+            is_chrome_native_messaging_argv([f"chrome-extension://{VALID_ID}/", "--parent-window=0"], VALID_ID)
+        )
+        self.assertTrue(
+            is_chrome_native_messaging_argv([f"chrome-extension://{VALID_ID}/", "--parent-window=123456"], VALID_ID)
+        )
+        self.assertTrue(is_chrome_native_messaging_argv([f"chrome-extension://{'a' * 32}/"], None))
+
+        bad_argvs = [
+            [f"chrome-extension://{'b' * 32}/"],  # mismatched expected_extension_id
+            ["chrome-extension://INVALID/"],
+            ["https://example.com/"],
+            [f"chrome-extension://{VALID_ID}/", "--parent-window=-1"],
+            [f"chrome-extension://{VALID_ID}/", "--parent-window=abc"],
+            [f"chrome-extension://{VALID_ID}/", "--other=1"],
+            [f"chrome-extension://{VALID_ID}/", "--parent-window=0", "--extra"],
+            ["--parent-window=0"],
+        ]
+        for argv in bad_argvs:
+            with self.subTest(argv=argv):
+                self.assertFalse(is_chrome_native_messaging_argv(argv, VALID_ID))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.json")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                json.dump(_base_config(), fh)
+            host = NativeHost(
+                config_path=cfg_path,
+                platform_name="windows",
+                platform_id="win-x64",
+                managed_root=os.path.join(tmp, "managed"),
+                log_path=os.path.join(tmp, "host.log"),
+            )
+            with mock.patch("extmanager.host.NativeHost", return_value=host):
+                with mock.patch.object(host, "run_loop", return_value=0) as loop:
+                    rc_win = host_main([f"chrome-extension://{VALID_ID}/", "--parent-window=0"])
+                    rc_posix = host_main([f"chrome-extension://{VALID_ID}/"])
+                    self.assertEqual(rc_win, 0)
+                    self.assertEqual(rc_posix, 0)
+                    self.assertEqual(loop.call_count, 2)
+                with mock.patch("sys.stderr", new_callable=io.StringIO):
+                    rc_wrong = host_main([f"chrome-extension://{'c' * 32}/", "--parent-window=0"])
+                    self.assertEqual(rc_wrong, ERROR_TO_EXIT_CODE["INVALID_REQUEST"])
 
 
 if __name__ == "__main__":
