@@ -2,6 +2,7 @@
 
 ExtManager is a self-hosted internal catalog for managing **Chrome extensions** and **desktop utility apps** across Windows and Linux. Authorized users browse their approved software via a dual-mode web portal or a Chrome MV3 extension, verify SHA-256 checksums, and optionally hand off **Ed25519-signed** installs and updates to a lightweight Python companion app with zero third-party dependencies.
 
+- **Operations & day-to-day flows (setup, onboarding, releasing, updating, troubleshooting):** [docs/operations-and-flows.md](docs/operations-and-flows.md)
 - **Chrome Web Store review & compliance pack:** [docs/chrome-web-store-submission.md](docs/chrome-web-store-submission.md)
 - **Security architecture, STRIDE threat model & key rotation:** [docs/security.md](docs/security.md)
 - **Companion host details:** [companion/README.md](companion/README.md)
@@ -15,9 +16,9 @@ flowchart LR
   User["Team Member"]
   Portal["Web Portal & Admin UI<br/>(admin-web, same-origin SPA)"]
   Ext["Manager Extension<br/>(MV3, Chrome 116+)"]
-  Worker["Cloudflare Worker<br/>(Hono API + Static Assets)"]
+  Worker["Cloudflare Worker<br/>(Hono API + CRX/Omaha Proxy)"]
   D1[("Cloudflare D1<br/>(SQLite)")]
-  Google["Google OAuth 2.0<br/>(openid email profile)"]
+  Google["Google OAuth 2.0 &<br/>Chrome Policy API (CBCM)"]
   Host["Release Hosting<br/>(GitHub Releases / R2 / CWS)"]
   Comp["Companion Host<br/>(com.extmanager.host, Py 3.8+)"]
   Helper["Privileged Helper<br/>(Polkit / UAC exit-code-only)"]
@@ -26,24 +27,25 @@ flowchart LR
   User --> Portal
   User --> Ext
   Portal -->|"Cookie em_session + X-EM-CSRF"| Worker
+  Portal -->|"1-click same-origin .crx"| Worker
   Ext -->|"Bearer token (PKCE)"| Worker
   Worker <--> D1
   Worker <--> Google
-  Worker -->|"Release Importer (optional GITHUB_TOKEN)"| Host
+  Worker -->|"Release Importer + CRX Edge Cache"| Host
   Ext -->|"Native Messaging (signed ticket)"| Comp
   Comp -->|"Native consent + HTTPS SHA-256"| Host
   Comp -->|"Per-user utility apps"| OS
-  Comp -->|"Extensions & self-update"| Helper
+  Comp -->|"Linux fallback & self-update"| Helper
   Helper --> OS
 ```
 
 | Component | Path | Responsibility |
 | --- | --- | --- |
-| **Backend API & Hosting** | `backend/` | Cloudflare Worker (Hono + Zod + D1) handling Google OAuth/PKCE, RBAC, step-up re-auth, AES-256-GCM secrets vault, tool-scoped secret tokens, Ed25519 ticket signing, server-side GitHub Release importer, daily cleanup cron, and static asset serving for `admin-web/dist` (including `/privacy`). |
-| **Web Portal & Admin UI** | `admin-web/` | React + Vite + Tailwind SPA served from the same Worker origin so session cookies stay first-party (`HttpOnly; Secure; SameSite=Lax`). Dual-mode: **Catalog** for all signed-in users; **Items**, **Access Control**, **Secrets**, **Companion Releases**, and **Audit Logs** for admins. |
-| **Manager Chrome Extension** | `extension/` | MV3 extension (`Team Tool & Extension Catalog`, Chrome 116+). Computes local status (`chrome.management` + Companion state) strictly on-device, shows pre-sign-in data disclosure and built-in Demo Mode, and hands off signed tickets over `chrome.runtime.connectNative` from the service worker. |
-| **Desktop Companion App** | `companion/` | Pure Python 3.8+ stdlib Native Messaging host (`com.extmanager.host`) and privileged policy helper (`policy_helper.py`). Verifies Ed25519 tickets via vendored RFC 8032 verifier, displays native out-of-browser consent dialogs, downloads over HTTPS with per-hop redirect allowlisting, safely extracts archives, manages per-user apps, and updates browser force-install policies. |
-| **Shared Contracts** | `shared/` | TypeScript types, ticket schemas, native messaging protocol v2 definitions, and strict validators shared by `backend/`, `admin-web/`, and `extension/` (mirrored in `companion/extmanager/validation.py`). |
+| **Backend API & Hosting** | `backend/` | Cloudflare Worker (Hono + Zod + D1) handling Google OAuth/PKCE, RBAC, step-up re-auth, AES-256-GCM secrets vault, tool-scoped secret tokens, Ed25519 ticket signing, server-side GitHub Release importer, Chrome Policy API Cloud Allowlist sync (`AppExtensionInstallSources` + `ALLOWED` + `AppInstallationUrl`), unauthenticated Omaha/CRX3 proxy (`/api/extensions/update.xml`, `/api/extensions/crx/:id.crx` with edge caching, `/api/extensions/install/:id`), daily cleanup cron, and static asset serving for `admin-web/dist` (including `/privacy`). |
+| **Web Portal & Admin UI** | `admin-web/` | React + Vite + Tailwind SPA served from the same Worker origin so session cookies stay first-party (`HttpOnly; Secure; SameSite=Lax`). Dual-mode: **Catalog** (with 1-click **Install in Chrome**) for all signed-in users; **Items**, **Access Control**, **Secrets**, **Companion Releases**, **Chrome Policy**, and **Audit Logs** for admins. |
+| **Manager Chrome Extension** | `extension/` | MV3 extension (`Team Tool & Extension Catalog`, Chrome 116+). Supports 1-click **Install / Update in Chrome** (no Companion/UAC required on Windows with CBCM Cloud Allowlist), 1-click **Enable / Disable** toggle (`chrome.management.setEnabled`), native **Uninstall**, local status matching, Demo Mode, and Companion hand-offs for desktop utility apps. |
+| **Desktop Companion App** | `companion/` | Pure Python 3.8+ stdlib Native Messaging host (`com.extmanager.host`) and privileged policy helper (`policy_helper.py`). On Windows, one-file installers enroll Chrome into CBCM (refusing to overwrite or delete another organization's enrollment token). Verifies Ed25519 tickets via vendored RFC 8032 verifier, displays native OS consent dialogs, manages per-user desktop utility apps, delivers tool secrets, and provides Linux Chrome policy fallback. |
+| **Shared Contracts** | `shared/` | TypeScript types, ticket schemas, native messaging protocol v2 definitions, Chrome Policy sync types, and strict validators shared by `backend/`, `admin-web/`, and `extension/` (mirrored in `companion/extmanager/validation.py`). |
 
 ---
 
