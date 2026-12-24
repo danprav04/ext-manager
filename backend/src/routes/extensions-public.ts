@@ -254,18 +254,49 @@ extensionsPublicRoutes.get('/crx/:file', async (c) => {
     resolvedCrxUrl = codebase;
   }
 
-  const { response: crxRes } = await fetchAllowlistedWithRedirects(
-    resolvedCrxUrl,
-    allowedGithubOwners,
-    r2PublicHost,
-    { 'User-Agent': 'ToolManager-Worker/2.0' },
-  );
+  const publicBase = normalizeOrigin(c.env.PUBLIC_BASE_URL);
+  const cacheKeyUrl = `${publicBase}/_cache/crx/${id}?v=${encodeURIComponent(row.version)}&u=${encodeURIComponent(resolvedCrxUrl)}`;
+  const cache = typeof caches !== 'undefined' ? (caches as unknown as { default?: Cache }).default : undefined;
 
-  if (!crxRes.ok) {
+  if (cache) {
+    try {
+      const cached = await cache.match(cacheKeyUrl);
+      if (cached) {
+        const hitHeaders = new Headers(cached.headers);
+        hitHeaders.set('Content-Type', 'application/x-chrome-extension');
+        hitHeaders.set('Cache-Control', 'no-store');
+        return new Response(cached.body, { status: 200, headers: hitHeaders });
+      }
+    } catch {
+      // Ignore edge cache lookup failures and fall back to upstream fetch.
+    }
+  }
+
+  let crxRes: Response | null = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const fetched = await fetchAllowlistedWithRedirects(
+      resolvedCrxUrl,
+      allowedGithubOwners,
+      r2PublicHost,
+      { 'User-Agent': 'ToolManager-Worker/2.0' },
+    );
+    crxRes = fetched.response;
+    if (crxRes.ok || (crxRes.status !== 429 && crxRes.status !== 503)) {
+      break;
+    }
+    try {
+      await crxRes.body?.cancel();
+    } catch {
+      // ignore cancel errors
+    }
+    await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
+  }
+
+  if (!crxRes || !crxRes.ok) {
     throw new AppError(
       502,
       'UPSTREAM_ERROR',
-      `Upstream CRX download failed with HTTP ${crxRes.status}`,
+      `Upstream CRX download failed with HTTP ${crxRes?.status ?? 502}`,
     );
   }
 
@@ -275,6 +306,27 @@ extensionsPublicRoutes.get('/crx/:file', async (c) => {
   const contentLength = crxRes.headers.get('Content-Length');
   if (contentLength && /^\d+$/.test(contentLength)) {
     headers.set('Content-Length', contentLength);
+  }
+
+  if (cache && crxRes.body) {
+    let execCtx: { waitUntil(p: Promise<unknown>): void } | null = null;
+    try {
+      execCtx = c.executionCtx;
+    } catch {
+      execCtx = null;
+    }
+    if (execCtx) {
+      const [clientStream, cacheStream] = crxRes.body.tee();
+      const cacheHeaders = new Headers(headers);
+      cacheHeaders.set('Cache-Control', 'public, max-age=3600');
+      const cacheResponse = new Response(cacheStream, { status: 200, headers: cacheHeaders });
+      execCtx.waitUntil(
+        cache.put(cacheKeyUrl, cacheResponse).catch(() => {
+          // Ignore edge cache write failures.
+        }),
+      );
+      return new Response(clientStream, { status: 200, headers });
+    }
   }
 
   return new Response(crxRes.body, {
