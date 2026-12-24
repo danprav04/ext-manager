@@ -240,24 +240,41 @@ describe('unified catalog merge & status helpers', () => {
     expect(items.find((i) => i.id === EXT_CURRENT)).toMatchObject({
       status: 'installed',
       isPolicyInstalled: true,
+      enabled: true,
+      mayDisable: false,
     });
     expect(items.find((i) => i.id === EXT_UPDATE)).toMatchObject({
       status: 'update_available',
       hasUpdate: true,
       statusLabel: 'Update Available (v2.9.0 → v2.10.0)',
+      enabled: true,
+      mayDisable: false,
+    });
+    expect(items.find((i) => i.id === EXT_DISABLED)).toMatchObject({
+      status: 'disabled',
+      isPolicyInstalled: false,
+      enabled: false,
+      mayDisable: true,
     });
     expect(items.find((i) => i.id === EXT_PENDING)).toMatchObject({
       status: 'not_installed',
       isInPolicy: true,
+      isPolicyInstalled: false,
+      enabled: false,
+      mayDisable: false,
     });
     expect(items.find((i) => i.id === 'log-cli')).toMatchObject({
       status: 'update_available',
       statusLabel: 'Update Available (v2.0.0 → v2.4.0)',
       hasUpdate: true,
+      enabled: false,
+      mayDisable: false,
       platformArtifact: expect.objectContaining({ platform: 'linux-x64' }),
     });
     expect(items.find((i) => i.id === 'cert-tool')).toMatchObject({
       status: 'not_installed',
+      enabled: false,
+      mayDisable: false,
       platformArtifact: null,
     });
 
@@ -284,6 +301,48 @@ describe('unified catalog merge & status helpers', () => {
     expect(filterCatalogItems(items, 'portable_archive', 'all')).toHaveLength(1);
     expect(filterCatalogItems(items, 'linux-x64', 'utility_app')).toHaveLength(1);
     expect(filterCatalogItems(items, 'portable_archive', 'chrome_extension')).toHaveLength(0);
+  });
+
+  it('maps mayDisable and enabled for installed, disabled, policy-installed, and not-installed extensions', () => {
+    const installedExtensions: InstalledExtensionInfo[] = [
+      // Normal user-installed extension (enabled, mayDisable explicitly true)
+      { id: EXT_CURRENT, version: '1.2.0', enabled: true, installType: 'normal', mayDisable: true },
+      // Policy-installed extension (enabled, mayDisable explicitly false)
+      { id: EXT_UPDATE, version: '2.10.0', enabled: true, installType: 'admin', mayDisable: false },
+      // Disabled user extension without explicit mayDisable -> falls back to installType !== 'admin'
+      { id: EXT_DISABLED, version: '1.0.0', enabled: false, installType: 'normal' },
+      // EXT_PENDING is omitted -> not installed
+    ];
+
+    const { items } = mergeUnifiedCatalog({
+      catalog: CATALOG,
+      installedExtensions,
+    });
+
+    expect(items.find((i) => i.id === EXT_CURRENT)).toMatchObject({
+      status: 'installed',
+      enabled: true,
+      mayDisable: true,
+      isPolicyInstalled: false,
+    });
+    expect(items.find((i) => i.id === EXT_UPDATE)).toMatchObject({
+      status: 'installed',
+      enabled: true,
+      mayDisable: false,
+      isPolicyInstalled: true,
+    });
+    expect(items.find((i) => i.id === EXT_DISABLED)).toMatchObject({
+      status: 'disabled',
+      enabled: false,
+      mayDisable: true,
+      isPolicyInstalled: false,
+    });
+    expect(items.find((i) => i.id === EXT_PENDING)).toMatchObject({
+      status: 'not_installed',
+      enabled: false,
+      mayDisable: false,
+      isPolicyInstalled: false,
+    });
   });
 
   it('formats artifact byte sizes', () => {

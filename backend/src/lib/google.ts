@@ -125,3 +125,128 @@ export async function verifyGoogleIdToken(
 
   return { email, name, avatar_url: avatarUrl, auth_time: authTime };
 }
+
+export const CHROME_POLICY_SCOPES = [
+  'openid',
+  'email',
+  'https://www.googleapis.com/auth/chrome.management.policy',
+  'https://www.googleapis.com/auth/admin.directory.orgunit.readonly',
+] as const;
+
+export async function buildGoogleAdminAuthUrl(
+  params: GoogleAuthUrlParams & { scopes?: readonly string[] },
+): Promise<string> {
+  const codeChallenge = await computePkceChallenge(params.codeVerifier);
+  const url = new URL(GOOGLE_AUTH_URL);
+  url.searchParams.set('client_id', params.clientId);
+  url.searchParams.set('redirect_uri', params.redirectUri);
+  url.searchParams.set('response_type', 'code');
+  url.searchParams.set('scope', (params.scopes ?? CHROME_POLICY_SCOPES).join(' '));
+  url.searchParams.set('access_type', 'offline');
+  url.searchParams.set('prompt', 'consent select_account');
+  url.searchParams.set('include_granted_scopes', 'true');
+  url.searchParams.set('state', params.state);
+  url.searchParams.set('nonce', params.nonce);
+  url.searchParams.set('code_challenge', codeChallenge);
+  url.searchParams.set('code_challenge_method', 'S256');
+  if (params.maxAge !== undefined) {
+    url.searchParams.set('max_age', String(params.maxAge));
+  }
+  return url.toString();
+}
+
+export async function exchangeGoogleAdminCode(params: ExchangeCodeParams): Promise<{
+  idToken: string;
+  accessToken: string;
+  refreshToken: string | null;
+  expiresIn: number;
+}> {
+  const body = new URLSearchParams({
+    grant_type: 'authorization_code',
+    code: params.code,
+    code_verifier: params.codeVerifier,
+    client_id: params.clientId,
+    client_secret: params.clientSecret,
+    redirect_uri: params.redirectUri,
+  });
+
+  const res = await fetch(GOOGLE_TOKEN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString(),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Google admin token exchange failed with status ${res.status}`);
+  }
+
+  const data = (await res.json()) as {
+    id_token?: unknown;
+    access_token?: unknown;
+    refresh_token?: unknown;
+    expires_in?: unknown;
+  };
+  if (typeof data.id_token !== 'string' || data.id_token.length === 0) {
+    throw new Error('Google admin token response missing id_token');
+  }
+  if (typeof data.access_token !== 'string' || data.access_token.length === 0) {
+    throw new Error('Google admin token response missing access_token');
+  }
+
+  const refreshToken =
+    typeof data.refresh_token === 'string' && data.refresh_token.length > 0
+      ? data.refresh_token
+      : null;
+  const expiresIn =
+    typeof data.expires_in === 'number' && Number.isFinite(data.expires_in) && data.expires_in > 0
+      ? Math.floor(data.expires_in)
+      : 3600;
+
+  return {
+    idToken: data.id_token,
+    accessToken: data.access_token,
+    refreshToken,
+    expiresIn,
+  };
+}
+
+export async function refreshGoogleAccessToken(params: {
+  refreshToken: string;
+  clientId: string;
+  clientSecret: string;
+}): Promise<{ accessToken: string; expiresIn: number }> {
+  const body = new URLSearchParams({
+    grant_type: 'refresh_token',
+    refresh_token: params.refreshToken,
+    client_id: params.clientId,
+    client_secret: params.clientSecret,
+  });
+
+  const res = await fetch(GOOGLE_TOKEN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString(),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Google access token refresh failed with status ${res.status}`);
+  }
+
+  const data = (await res.json()) as {
+    access_token?: unknown;
+    expires_in?: unknown;
+  };
+  if (typeof data.access_token !== 'string' || data.access_token.length === 0) {
+    throw new Error('Google refresh token response missing access_token');
+  }
+
+  const expiresIn =
+    typeof data.expires_in === 'number' && Number.isFinite(data.expires_in) && data.expires_in > 0
+      ? Math.floor(data.expires_in)
+      : 3600;
+
+  return {
+    accessToken: data.access_token,
+    expiresIn,
+  };
+}

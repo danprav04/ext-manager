@@ -1,5 +1,6 @@
 import type { CatalogItem, ItemArtifact, ItemArtifactInput } from '@extmanager/shared';
 import {
+  isAllowedDownloadUrl,
   isAllowedUpdateUrl,
   isSafeHttpsUrl,
   isValidAnyItemId,
@@ -25,6 +26,7 @@ import {
   validateArtifactInput,
 } from '../lib/artifacts';
 import { getClientIp, writeAudit } from '../lib/audit';
+import { tryAutoSyncChromePolicy } from '../lib/chrome-policy';
 import { AppError, isUniqueConstraintError } from '../lib/errors';
 import { validate } from '../lib/validate';
 import { assertFreshAuth, requireFreshAuth } from '../middleware/reauth';
@@ -38,6 +40,7 @@ interface CatalogItemJoinRow {
   icon_url: string | null;
   homepage_url: string | null;
   update_xml_url: string | null;
+  crx_url: string | null;
   is_active: number;
   is_public_to_team: number;
   allow_downgrade: number;
@@ -68,6 +71,7 @@ const catalogItemCreateSchema = z.object({
   icon_url: safeHttpsUrlSchema.optional().default(null),
   homepage_url: safeHttpsUrlSchema.optional().default(null),
   update_xml_url: z.string().max(2048).nullable().optional(),
+  crx_url: z.string().max(2048).nullable().optional(),
   is_active: z.boolean().optional().default(true),
   is_public_to_team: z.boolean().optional().default(false),
   allow_downgrade: z.boolean().optional().default(false),
@@ -81,6 +85,7 @@ const catalogItemUpdateSchema = z.object({
   icon_url: safeHttpsUrlSchema.optional(),
   homepage_url: safeHttpsUrlSchema.optional(),
   update_xml_url: z.string().max(2048).nullable().optional(),
+  crx_url: z.string().max(2048).nullable().optional(),
   is_active: z.boolean().optional(),
   is_public_to_team: z.boolean().optional(),
   allow_downgrade: z.boolean().optional(),
@@ -97,6 +102,7 @@ function toCatalogItem(row: CatalogItemJoinRow, artifacts: ItemArtifact[]): Cata
     icon_url: row.icon_url,
     homepage_url: row.homepage_url,
     update_xml_url: row.type === 'chrome_extension' ? (row.update_xml_url ?? null) : null,
+    crx_url: row.type === 'chrome_extension' ? (row.crx_url ?? null) : null,
     is_active: row.is_active === 1,
     is_public_to_team: row.is_public_to_team === 1,
     allow_downgrade: row.allow_downgrade === 1,
@@ -193,7 +199,7 @@ adminItemRoutes.get('/', async (c) => {
   const [{ results: itemRows }, { results: artifactRows }] = await Promise.all([
     c.env.DB.prepare(
       `SELECT ci.id, ci.type, ci.name, ci.description, ci.version, ci.icon_url, ci.homepage_url,
-              cm.update_xml_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade,
+              cm.update_xml_url, cm.crx_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade,
               ci.created_at, ci.updated_at
        FROM catalog_items ci
        LEFT JOIN chrome_extension_meta cm ON cm.item_id = ci.id
@@ -243,6 +249,7 @@ adminItemRoutes.post('/', validate('json', catalogItemCreateSchema), async (c) =
 
   let validatedArtifacts: ValidatedArtifact[] = [];
   let updateXmlUrl: string | null = null;
+  let crxUrl: string | null = null;
 
   if (input.type === 'chrome_extension') {
     if (input.artifacts && input.artifacts.length > 0) {
@@ -256,9 +263,25 @@ adminItemRoutes.post('/', validate('json', catalogItemCreateSchema), async (c) =
       throw new AppError(400, 'VALIDATION_FAILED', 'Valid allowlisted update_xml_url is required for chrome_extension');
     }
     updateXmlUrl = input.update_xml_url;
+    if (input.crx_url !== undefined && input.crx_url !== null) {
+      if (
+        hasRawPathTraversal(input.crx_url) ||
+        !isAllowedDownloadUrl(input.crx_url, {
+          allowedGithubOwners,
+          r2PublicHost,
+          allowCwsUpdateUrl: false,
+        })
+      ) {
+        throw new AppError(400, 'VALIDATION_FAILED', 'Valid allowlisted crx_url is required');
+      }
+      crxUrl = input.crx_url;
+    }
   } else {
     if (input.update_xml_url !== undefined && input.update_xml_url !== null) {
       throw new AppError(400, 'VALIDATION_FAILED', 'update_xml_url must be omitted for utility_app items');
+    }
+    if (input.crx_url !== undefined && input.crx_url !== null) {
+      throw new AppError(400, 'VALIDATION_FAILED', 'crx_url must be omitted for utility_app items');
     }
     if (input.artifacts && input.artifacts.length > 0) {
       assertFreshAuth(c);
@@ -290,8 +313,8 @@ adminItemRoutes.post('/', validate('json', catalogItemCreateSchema), async (c) =
   if (input.type === 'chrome_extension' && updateXmlUrl) {
     statements.push(
       c.env.DB.prepare(
-        `INSERT INTO chrome_extension_meta (item_id, update_xml_url) VALUES (?, ?)`,
-      ).bind(input.id, updateXmlUrl),
+        `INSERT INTO chrome_extension_meta (item_id, update_xml_url, crx_url) VALUES (?, ?, ?)`,
+      ).bind(input.id, updateXmlUrl, crxUrl),
     );
   }
   for (const artifact of validatedArtifacts) {
@@ -319,7 +342,7 @@ adminItemRoutes.post('/', validate('json', catalogItemCreateSchema), async (c) =
       .all<ItemArtifactRow>(),
     c.env.DB.prepare(
       `SELECT ci.id, ci.type, ci.name, ci.description, ci.version, ci.icon_url, ci.homepage_url,
-              cm.update_xml_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade,
+              cm.update_xml_url, cm.crx_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade,
               ci.created_at, ci.updated_at
        FROM catalog_items ci
        LEFT JOIN chrome_extension_meta cm ON cm.item_id = ci.id
@@ -351,7 +374,15 @@ adminItemRoutes.post('/', validate('json', catalogItemCreateSchema), async (c) =
     createdAt: now,
   });
 
-  return c.json(toCatalogItem(createdRow, artifactRows.map(toItemArtifact)), 201);
+  const item = toCatalogItem(createdRow, artifactRows.map(toItemArtifact));
+  if (input.type === 'chrome_extension') {
+    const policySync = await tryAutoSyncChromePolicy(c.env);
+    if (policySync.attempted) {
+      item.policy_sync = policySync;
+    }
+  }
+
+  return c.json(item, 201);
 });
 
 adminItemRoutes.put(
@@ -366,6 +397,7 @@ adminItemRoutes.put(
 
     if (
       patch.update_xml_url !== undefined ||
+      patch.crx_url !== undefined ||
       patch.allow_downgrade !== undefined ||
       (patch.artifacts && patch.artifacts.length > 0)
     ) {
@@ -374,7 +406,7 @@ adminItemRoutes.put(
 
     const existing = await c.env.DB.prepare(
       `SELECT ci.id, ci.type, ci.name, ci.description, ci.version, ci.icon_url, ci.homepage_url,
-              cm.update_xml_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade,
+              cm.update_xml_url, cm.crx_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade,
               ci.created_at, ci.updated_at
        FROM catalog_items ci
        LEFT JOIN chrome_extension_meta cm ON cm.item_id = ci.id
@@ -391,6 +423,7 @@ adminItemRoutes.put(
     const r2PublicHost = getR2PublicHost(c.env.R2_PUBLIC_HOST);
 
     let nextUpdateXmlUrl = existing.update_xml_url;
+    let nextCrxUrl = existing.crx_url;
     let validatedArtifacts: ValidatedArtifact[] = [];
 
     if (existing.type === 'chrome_extension') {
@@ -407,9 +440,29 @@ adminItemRoutes.put(
         }
         nextUpdateXmlUrl = patch.update_xml_url;
       }
+      if (patch.crx_url !== undefined) {
+        if (patch.crx_url === null) {
+          nextCrxUrl = null;
+        } else {
+          if (
+            hasRawPathTraversal(patch.crx_url) ||
+            !isAllowedDownloadUrl(patch.crx_url, {
+              allowedGithubOwners,
+              r2PublicHost,
+              allowCwsUpdateUrl: false,
+            })
+          ) {
+            throw new AppError(400, 'VALIDATION_FAILED', 'Valid allowlisted crx_url is required');
+          }
+          nextCrxUrl = patch.crx_url;
+        }
+      }
     } else {
       if (patch.update_xml_url !== undefined && patch.update_xml_url !== null) {
         throw new AppError(400, 'VALIDATION_FAILED', 'update_xml_url must be omitted for utility_app items');
+      }
+      if (patch.crx_url !== undefined && patch.crx_url !== null) {
+        throw new AppError(400, 'VALIDATION_FAILED', 'crx_url must be omitted for utility_app items');
       }
       if (patch.artifacts && patch.artifacts.length > 0) {
         validatedArtifacts = validateArtifactsArray(patch.artifacts, c.env);
@@ -436,13 +489,19 @@ adminItemRoutes.put(
       ),
     ];
 
-    if (existing.type === 'chrome_extension' && patch.update_xml_url !== undefined && nextUpdateXmlUrl) {
+    if (
+      existing.type === 'chrome_extension' &&
+      (patch.update_xml_url !== undefined || patch.crx_url !== undefined) &&
+      nextUpdateXmlUrl
+    ) {
       statements.push(
         c.env.DB.prepare(
-          `INSERT INTO chrome_extension_meta (item_id, update_xml_url)
-           VALUES (?, ?)
-           ON CONFLICT(item_id) DO UPDATE SET update_xml_url = excluded.update_xml_url`,
-        ).bind(id, nextUpdateXmlUrl),
+          `INSERT INTO chrome_extension_meta (item_id, update_xml_url, crx_url)
+           VALUES (?, ?, ?)
+           ON CONFLICT(item_id) DO UPDATE SET
+             update_xml_url = excluded.update_xml_url,
+             crx_url = excluded.crx_url`,
+        ).bind(id, nextUpdateXmlUrl, nextCrxUrl),
       );
     }
     for (const artifact of validatedArtifacts) {
@@ -463,7 +522,7 @@ adminItemRoutes.put(
         .all<ItemArtifactRow>(),
       c.env.DB.prepare(
         `SELECT ci.id, ci.type, ci.name, ci.description, ci.version, ci.icon_url, ci.homepage_url,
-                cm.update_xml_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade,
+                cm.update_xml_url, cm.crx_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade,
                 ci.created_at, ci.updated_at
          FROM catalog_items ci
          LEFT JOIN chrome_extension_meta cm ON cm.item_id = ci.id
@@ -491,13 +550,29 @@ adminItemRoutes.put(
       createdAt: now,
     });
 
-    return c.json(toCatalogItem(updatedRow, artifactRows.map(toItemArtifact)), 200);
+    const item = toCatalogItem(updatedRow, artifactRows.map(toItemArtifact));
+    if (existing.type === 'chrome_extension') {
+      const deactivated = existing.is_active === 1 && patch.is_active === false;
+      const policySync = await tryAutoSyncChromePolicy(
+        c.env,
+        deactivated ? { removedExtensionIds: [id] } : undefined,
+      );
+      if (policySync.attempted) {
+        item.policy_sync = policySync;
+      }
+    }
+
+    return c.json(item, 200);
   },
 );
 
 adminItemRoutes.delete('/:id', validate('param', itemIdParamSchema), async (c) => {
   const { id } = c.req.valid('param');
   const actor = c.get('user');
+
+  const existing = await c.env.DB.prepare(`SELECT type FROM catalog_items WHERE id = ?`)
+    .bind(id)
+    .first<{ type: 'chrome_extension' | 'utility_app' }>();
 
   // Atomic batch: delete scoped secrets & tool_tokens if item exists, then delete catalog_item
   // (FK ON DELETE CASCADE removes chrome_extension_meta, item_artifacts, and item_access).
@@ -526,6 +601,10 @@ adminItemRoutes.delete('/:id', validate('param', itemIdParamSchema), async (c) =
     },
     ip: getClientIp(c),
   });
+
+  if (existing?.type === 'chrome_extension') {
+    await tryAutoSyncChromePolicy(c.env, { removedExtensionIds: [id] });
+  }
 
   return c.body(null, 204);
 });

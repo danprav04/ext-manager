@@ -14,7 +14,9 @@ import { adminSecretRoutes } from './routes/admin-secrets';
 import { adminSessionRoutes, adminUserRoutes } from './routes/admin-users';
 import { authRoutes } from './routes/auth';
 import { catalogRoutes } from './routes/catalog';
+import { adminChromePolicyRoutes, chromePolicyAuthCallbackRoutes } from './routes/chrome-policy';
 import { adminCompanionReleaseRoutes, companionRoutes } from './routes/companion';
+import { extensionsPublicRoutes } from './routes/extensions-public';
 import { meRoutes } from './routes/me';
 import { toolSecretsRoutes } from './routes/tool-secrets';
 import { runScheduledCleanup } from './scheduled';
@@ -61,6 +63,10 @@ app.onError(handleAppError);
 
 // --- Public / Auth routes ---
 app.route('/auth', authRoutes);
+app.route('/auth/chrome-policy', chromePolicyAuthCallbackRoutes);
+
+// Public Omaha update.xml, streaming CRX proxy, and click-to-install pages for Chrome Policy.
+app.route('/api/extensions', extensionsPublicRoutes);
 
 // Tool secrets endpoint strictly uses short-lived tt_ bearer tokens (no session cookie auth).
 app.route('/api/tool/secrets', toolSecretsRoutes);
@@ -86,6 +92,7 @@ app.route('/api/admin/sessions', adminSessionRoutes);
 app.route('/api/admin/secrets', adminSecretRoutes);
 app.route('/api/admin/audit-logs', adminAuditRoutes);
 app.route('/api/admin/github', adminGithubRoutes);
+app.route('/api/admin/chrome-policy', adminChromePolicyRoutes);
 
 // Unmatched /api/* and /auth/* return JSON 404; everything else falls through to Static Assets SPA.
 app.notFound(async (c) => {

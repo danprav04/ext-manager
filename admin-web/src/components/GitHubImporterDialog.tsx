@@ -273,6 +273,17 @@ export function GitHubImporterDialog({
                   </code>
                 </div>
               )}
+              {result.crx_url && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="badge badge-success">
+                    <CheckIcon className="w-3 h-3" />
+                    <span>Detected signed .crx release asset</span>
+                  </span>
+                  <code className="font-mono text-[var(--text-primary)] break-all">
+                    {result.crx_url}
+                  </code>
+                </div>
+              )}
             </div>
 
             {assets.length === 0 ? (

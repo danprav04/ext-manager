@@ -16,6 +16,7 @@ export interface InstalledExtensionInfo {
   version: string;
   enabled: boolean;
   installType: ExtensionInstallType;
+  mayDisable?: boolean;
 }
 
 export interface PolicyEntry {
@@ -34,6 +35,8 @@ export interface MergedCatalogItem extends UserCatalogItem {
   installType: ExtensionInstallType | null;
   isPolicyInstalled: boolean;
   isInPolicy: boolean;
+  enabled: boolean;
+  mayDisable: boolean;
   hasUpdate: boolean;
   installedApp: InstalledAppRecord | null;
   /** Artifact matching current companion platform (null if unsupported or no companion). */
@@ -187,6 +190,8 @@ export function mergeUnifiedCatalog(params: {
         installType,
         isPolicyInstalled: installType === 'admin',
         isInPolicy: policyIds.has(item.id) || managedExtSet.has(item.id),
+        enabled: installed?.enabled ?? false,
+        mayDisable: installed ? (installed.mayDisable ?? installType !== 'admin') : false,
         hasUpdate,
         installedApp: null,
         platformArtifact: null,
@@ -214,6 +219,8 @@ export function mergeUnifiedCatalog(params: {
       installType: null,
       isPolicyInstalled: false,
       isInPolicy: false,
+      enabled: false,
+      mayDisable: false,
       hasUpdate,
       installedApp,
       platformArtifact,

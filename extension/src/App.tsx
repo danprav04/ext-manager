@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type {
-  CompanionRelease,
-  InstalledAppRecord,
-  NativePingResponse,
-  User,
-  UserCatalogItem,
+import {
+  isValidExtensionId,
+  type CompanionRelease,
+  type InstalledAppRecord,
+  type NativePingResponse,
+  type User,
+  type UserCatalogItem,
 } from '@extmanager/shared';
 import { ActiveOpBanner } from './components/ActiveOpBanner';
 import { CatalogItem } from './components/CatalogItem';
@@ -90,6 +91,7 @@ export function App({ mode }: AppProps) {
     itemId: string;
     action: 'launch' | 'open_folder';
   } | null>(null);
+  const [extTogglePendingId, setExtTogglePendingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<PolicyNoticeData | null>(null);
 
   const refreshInstalledExtensions = useCallback(async () => {
@@ -102,6 +104,7 @@ export function App({ mode }: AppProps) {
           version: ext.version,
           enabled: ext.enabled,
           installType: ext.installType,
+          mayDisable: ext.mayDisable,
         })),
       );
     } catch {
@@ -550,6 +553,84 @@ export function App({ mode }: AppProps) {
     }
   };
 
+  const handleInstantInstallExtension = (item: MergedCatalogItem) => {
+    const baseUrl = config.apiBaseUrl.replace(/\/+$/, '');
+    if (demoMode) {
+      setNotice({
+        kind: 'info',
+        title: 'Demo Mode',
+        detail: `Demo Mode: would open ${baseUrl}/api/extensions/install/${item.id}`,
+      });
+      return;
+    }
+    if (!baseUrl || !isValidExtensionId(item.id)) {
+      setNotice({
+        kind: 'error',
+        title: `Could not install ${item.name}`,
+        detail: !baseUrl ? 'Missing API base URL configuration.' : 'Invalid Chrome extension ID.',
+      });
+      return;
+    }
+    setNotice(null);
+    void chrome.tabs.create({
+      url: `${baseUrl}/api/extensions/install/${encodeURIComponent(item.id)}`,
+    });
+  };
+
+  const handleToggleExtensionEnabled = async (
+    item: MergedCatalogItem,
+    nextEnabled: boolean,
+  ) => {
+    if (demoMode) {
+      setNotice({
+        kind: 'info',
+        title: 'Demo Mode',
+        detail: `Demo Mode: would ${nextEnabled ? 'enable' : 'disable'} ${item.name}.`,
+      });
+      return;
+    }
+    setNotice(null);
+    setExtTogglePendingId(item.id);
+    try {
+      await chrome.management.setEnabled(item.id, nextEnabled);
+      await refreshInstalledExtensions();
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        title: `Could not ${nextEnabled ? 'enable' : 'disable'} ${item.name}`,
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setExtTogglePendingId(null);
+    }
+  };
+
+  const handleUninstallExtension = async (item: MergedCatalogItem) => {
+    if (demoMode) {
+      setNotice({
+        kind: 'info',
+        title: 'Demo Mode',
+        detail: `Demo Mode: would uninstall ${item.name} in Chrome.`,
+      });
+      return;
+    }
+    setNotice(null);
+    try {
+      await chrome.management.uninstall(item.id, { showConfirmDialog: true });
+      await refreshInstalledExtensions();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (/cancel|abort|dismiss/i.test(message)) {
+        return;
+      }
+      setNotice({
+        kind: 'error',
+        title: `Could not uninstall ${item.name}`,
+        detail: message,
+      });
+    }
+  };
+
   const { items: mergedItems, revoked } = useMemo(
     () =>
       mergeUnifiedCatalog({
@@ -818,7 +899,13 @@ export function App({ mode }: AppProps) {
                   actionPending={
                     itemActionPending?.itemId === item.id ? itemActionPending.action : null
                   }
+                  extensionTogglePendingId={extTogglePendingId}
                   onRequestAction={handleRequestItemAction}
+                  onInstantInstallExtension={handleInstantInstallExtension}
+                  onToggleExtensionEnabled={(target, enabled) =>
+                    void handleToggleExtensionEnabled(target, enabled)
+                  }
+                  onUninstallExtension={(target) => void handleUninstallExtension(target)}
                   onLaunch={(target) => void handleLaunch(target)}
                   onOpenFolder={(target) => void handleOpenFolder(target)}
                   onOpenHomepage={handleOpenHomepage}

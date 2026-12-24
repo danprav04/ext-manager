@@ -33,6 +33,9 @@ export interface WorkerEnv extends Omit<Env, GeneratedVarKeys> {
   MASTER_ENCRYPTION_KEY: string;
   SIGNING_PRIVATE_KEY: string;
   GITHUB_TOKEN?: string;
+  /** Optional Internal GCP OAuth client under the CBCM org (avoids 7-day Testing refresh token expiry). Falls back to GOOGLE_CLIENT_ID/SECRET. */
+  GOOGLE_ADMIN_CLIENT_ID?: string;
+  GOOGLE_ADMIN_CLIENT_SECRET?: string;
 }
 
 export type AuthMethod = 'bearer' | 'cookie';

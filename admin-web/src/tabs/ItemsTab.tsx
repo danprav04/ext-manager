@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   ITEM_TYPES,
+  isAllowedDownloadUrl,
   isAllowedUpdateUrl,
   isPlatformWindows,
   isValidItemId,
@@ -59,13 +60,17 @@ interface ItemFormState {
   icon_url: string;
   homepage_url: string;
   update_xml_url: string;
+  crx_url: string;
   is_active: boolean;
   is_public_to_team: boolean;
   allow_downgrade: boolean;
 }
 
 type FormErrors = Partial<
-  Record<'id' | 'name' | 'version' | 'icon_url' | 'homepage_url' | 'update_xml_url', string>
+  Record<
+    'id' | 'name' | 'version' | 'icon_url' | 'homepage_url' | 'update_xml_url' | 'crx_url',
+    string
+  >
 >;
 
 function validateItemForm(
@@ -98,6 +103,12 @@ function validateItemForm(
   if (form.type === 'chrome_extension') {
     if (!isAllowedUpdateUrl(form.update_xml_url.trim(), allowedGithubOwners, r2PublicHost)) {
       errs.update_xml_url = `URL must use https:// on an allowed host (${formatDownloadHostsHint(allowedGithubOwners, r2PublicHost, true)}).`;
+    }
+    if (
+      form.crx_url.trim().length > 0 &&
+      !isAllowedDownloadUrl(form.crx_url.trim(), { allowedGithubOwners, r2PublicHost })
+    ) {
+      errs.crx_url = `URL must use https:// on an allowed host (${formatDownloadHostsHint(allowedGithubOwners, r2PublicHost)}).`;
     }
   }
   return errs;
@@ -173,6 +184,7 @@ function ItemFormDialog({
     icon_url: '',
     homepage_url: '',
     update_xml_url: '',
+    crx_url: '',
     is_active: true,
     is_public_to_team: false,
     allow_downgrade: false,
@@ -197,6 +209,7 @@ function ItemFormDialog({
             icon_url: editing.icon_url ?? '',
             homepage_url: editing.homepage_url ?? '',
             update_xml_url: editing.update_xml_url ?? '',
+            crx_url: editing.crx_url ?? '',
             is_active: editing.is_active,
             is_public_to_team: editing.is_public_to_team,
             allow_downgrade: editing.allow_downgrade,
@@ -210,6 +223,7 @@ function ItemFormDialog({
             icon_url: '',
             homepage_url: '',
             update_xml_url: '',
+            crx_url: '',
             is_active: true,
             is_public_to_team: false,
             allow_downgrade: false,
@@ -242,6 +256,7 @@ function ItemFormDialog({
       homepage_url: prev.homepage_url || result.release_url,
       update_xml_url:
         result.update_xml_url ?? prev.update_xml_url,
+      crx_url: result.crx_url ?? '',
     }));
     if (!isEdit && result.suggested_type === 'utility_app') {
       setStagedArtifacts(buildStagedArtifacts(assets, result.suggested_version));
@@ -277,10 +292,11 @@ function ItemFormDialog({
       icon_url: true,
       homepage_url: true,
       update_xml_url: true,
+      crx_url: true,
     });
 
     const firstInvalid = (
-      ['id', 'name', 'version', 'update_xml_url', 'icon_url', 'homepage_url'] as const
+      ['id', 'name', 'version', 'update_xml_url', 'crx_url', 'icon_url', 'homepage_url'] as const
     ).find((k) => Boolean(nextErrs[k]));
     if (firstInvalid) {
       const el = formRef.current?.elements.namedItem(firstInvalid);
@@ -303,6 +319,8 @@ function ItemFormDialog({
           homepage_url: form.homepage_url.trim() || null,
           update_xml_url:
             editing.type === 'chrome_extension' ? form.update_xml_url.trim() : null,
+          crx_url:
+            editing.type === 'chrome_extension' ? form.crx_url.trim() || null : null,
           is_active: form.is_active,
           is_public_to_team: form.is_public_to_team,
           allow_downgrade: form.allow_downgrade,
@@ -335,6 +353,8 @@ function ItemFormDialog({
           homepage_url: form.homepage_url.trim() || null,
           update_xml_url:
             form.type === 'chrome_extension' ? form.update_xml_url.trim() : null,
+          crx_url:
+            form.type === 'chrome_extension' ? form.crx_url.trim() || null : null,
           is_active: form.is_active,
           is_public_to_team: form.is_public_to_team,
           allow_downgrade: form.allow_downgrade,
@@ -505,30 +525,55 @@ function ItemFormDialog({
           </Field>
 
           {form.type === 'chrome_extension' && (
-            <Field
-              label="Update XML URL"
-              hint={`Allowed HTTPS hosts: ${formatDownloadHostsHint(allowedGithubOwners, r2PublicHost, true)}. Use clients2.google.com/service/update2/crx for Unlisted CWS extensions on unmanaged Windows.`}
-              error={touched.update_xml_url ? errors.update_xml_url : undefined}
-              required
-            >
-              {(props) => (
-                <input
-                  {...props}
-                  name="update_xml_url"
-                  type="url"
-                  className="input font-mono text-sm"
-                  value={form.update_xml_url}
-                  onChange={(e) => updateField('update_xml_url', e.target.value)}
-                  onBlur={() => handleBlur('update_xml_url')}
-                  disabled={saving}
-                  required
-                  autoComplete="off"
-                  spellCheck={false}
-                  maxLength={2048}
-                  placeholder="https://raw.githubusercontent.com/org/repo/main/update.xml"
-                />
-              )}
-            </Field>
+            <>
+              <Field
+                label="Update XML URL"
+                hint={`Allowed HTTPS hosts: ${formatDownloadHostsHint(allowedGithubOwners, r2PublicHost, true)}. Use clients2.google.com/service/update2/crx for Unlisted CWS extensions on unmanaged Windows.`}
+                error={touched.update_xml_url ? errors.update_xml_url : undefined}
+                required
+              >
+                {(props) => (
+                  <input
+                    {...props}
+                    name="update_xml_url"
+                    type="url"
+                    className="input font-mono text-sm"
+                    value={form.update_xml_url}
+                    onChange={(e) => updateField('update_xml_url', e.target.value)}
+                    onBlur={() => handleBlur('update_xml_url')}
+                    disabled={saving}
+                    required
+                    autoComplete="off"
+                    spellCheck={false}
+                    maxLength={2048}
+                    placeholder="https://raw.githubusercontent.com/org/repo/main/update.xml"
+                  />
+                )}
+              </Field>
+
+              <Field
+                label="Direct CRX URL (optional)"
+                hint={`Optional signed .crx asset URL for 1-click Chrome install (${formatDownloadHostsHint(allowedGithubOwners, r2PublicHost)}).`}
+                error={touched.crx_url ? errors.crx_url : undefined}
+              >
+                {(props) => (
+                  <input
+                    {...props}
+                    name="crx_url"
+                    type="url"
+                    className="input font-mono text-sm"
+                    value={form.crx_url}
+                    onChange={(e) => updateField('crx_url', e.target.value)}
+                    onBlur={() => handleBlur('crx_url')}
+                    disabled={saving}
+                    autoComplete="off"
+                    spellCheck={false}
+                    maxLength={2048}
+                    placeholder="https://github.com/org/repo/releases/download/v1.0.0/extension.crx"
+                  />
+                )}
+              </Field>
+            </>
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -853,11 +898,22 @@ export function ItemsTab({ allowedGithubOwners, r2PublicHost }: ItemsTabProps) {
     try {
       const updated = await api.updateItem(item.id, { [field]: nextValue });
       setItems((prev) => prev.map((it) => (it.id === item.id ? updated : it)));
-      toast.success(
+      const baseMsg =
         field === 'is_active'
           ? `${item.name} ${nextValue ? 'activated' : 'deactivated'}.`
-          : `${item.name} set to ${nextValue ? 'team-wide' : 'explicit grants only'}.`,
-      );
+          : `${item.name} set to ${nextValue ? 'team-wide' : 'explicit grants only'}.`;
+      if (updated.policy_sync?.attempted) {
+        if (updated.policy_sync.ok) {
+          toast.success(`${baseMsg} · Synced to Chrome Cloud Policy`);
+        } else {
+          toast.success(baseMsg);
+          toast.warning(
+            updated.policy_sync.error || 'Chrome Cloud Policy sync failed.',
+          );
+        }
+      } else {
+        toast.success(baseMsg);
+      }
     } catch (err) {
       setItems((prev) => prev.map((it) => (it.id === item.id ? { ...it, [field]: prevVal } : it)));
       toast.error(`Failed to update ${item.name}: ${formatApiError(err)}`);
@@ -1192,10 +1248,21 @@ export function ItemsTab({ allowedGithubOwners, r2PublicHost }: ItemsTabProps) {
           setPendingImport(null);
           if (isEdit) {
             setItems((prev) => prev.map((it) => (it.id === saved.id ? saved : it)));
-            toast.success(`Saved changes to ${saved.name}.`);
           } else {
             setItems((prev) => [saved, ...prev]);
-            toast.success(`Created ${saved.name}.`);
+          }
+          const baseMsg = isEdit ? `Saved changes to ${saved.name}.` : `Created ${saved.name}.`;
+          if (saved.policy_sync?.attempted) {
+            if (saved.policy_sync.ok) {
+              toast.success(`${baseMsg} · Synced to Chrome Cloud Policy`);
+            } else {
+              toast.success(baseMsg);
+              toast.warning(
+                saved.policy_sync.error || 'Chrome Cloud Policy sync failed.',
+              );
+            }
+          } else {
+            toast.success(baseMsg);
           }
         }}
       />

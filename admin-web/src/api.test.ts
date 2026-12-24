@@ -185,6 +185,52 @@ describe('api client (v2)', () => {
       '/api/admin/audit-logs?actor=admin%40example.com&action=secret.tool_fetch&target_type=secret&cursor=42&limit=50',
     );
   });
+
+  it('calls Chrome Policy endpoints with expected HTTP methods and CSRF headers', async () => {
+    const fetchMock = mockFetchResponse(200, {});
+
+    await api.getChromePolicyStatus();
+    await api.listChromePolicyOrgUnits();
+    await api.updateChromePolicyConfig({
+      org_unit_id: 'id:03ph8a2z',
+      org_unit_name: 'Engineering',
+      customer_id: 'my_customer',
+      auto_sync: true,
+    });
+    await api.syncChromePolicy();
+    await api.disconnectChromePolicy();
+
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/admin/chrome-policy/status');
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('GET');
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('X-EM-CSRF')).toBeNull();
+
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('/api/admin/chrome-policy/orgunits');
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('GET');
+    expect(new Headers(fetchMock.mock.calls[1]?.[1]?.headers).get('X-EM-CSRF')).toBeNull();
+
+    expect(fetchMock.mock.calls[2]?.[0]).toBe('/api/admin/chrome-policy/config');
+    expect(fetchMock.mock.calls[2]?.[1]?.method).toBe('PUT');
+    expect(new Headers(fetchMock.mock.calls[2]?.[1]?.headers).get('X-EM-CSRF')).toBe('1');
+    expect(new Headers(fetchMock.mock.calls[2]?.[1]?.headers).get('Content-Type')).toBe(
+      'application/json',
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual({
+      org_unit_id: 'id:03ph8a2z',
+      org_unit_name: 'Engineering',
+      customer_id: 'my_customer',
+      auto_sync: true,
+    });
+
+    expect(fetchMock.mock.calls[3]?.[0]).toBe('/api/admin/chrome-policy/sync');
+    expect(fetchMock.mock.calls[3]?.[1]?.method).toBe('POST');
+    expect(new Headers(fetchMock.mock.calls[3]?.[1]?.headers).get('X-EM-CSRF')).toBe('1');
+
+    expect(fetchMock.mock.calls[4]?.[0]).toBe('/api/admin/chrome-policy/disconnect');
+    expect(fetchMock.mock.calls[4]?.[1]?.method).toBe('POST');
+    expect(new Headers(fetchMock.mock.calls[4]?.[1]?.headers).get('X-EM-CSRF')).toBe('1');
+  });
 });
 
 describe('utils', () => {

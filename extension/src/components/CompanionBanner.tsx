@@ -139,8 +139,9 @@ export function CompanionBanner({
         <div className="min-w-0 flex-1">
           <p className="font-semibold">Companion app not detected</p>
           <p className="mt-0.5 leading-snug">
-            You can still browse the catalog, check extension status, and verify checksums. Install
-            the Companion app for verified hand-offs, or use the Web Portal.
+            You can still install and manage Chrome extensions directly, browse the catalog, and
+            verify checksums. Install the Companion app for desktop utility apps, or use the Web
+            Portal.
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             {adminWebUrl && (

@@ -10,7 +10,7 @@ import {
 } from 'react';
 import { AlertTriangleIcon, CheckIcon, XIcon } from './Icons';
 
-type ToastKind = 'success' | 'error' | 'info';
+type ToastKind = 'success' | 'warning' | 'error' | 'info';
 
 interface ToastItem {
   id: number;
@@ -20,6 +20,7 @@ interface ToastItem {
 
 interface ToastContextValue {
   success: (message: string) => void;
+  warning: (message: string) => void;
   error: (message: string) => void;
   info: (message: string) => void;
 }
@@ -29,6 +30,7 @@ const ToastContext = createContext<ToastContextValue | null>(null);
 const AUTO_DISMISS_MS: Record<ToastKind, number> = {
   success: 4500,
   info: 5000,
+  warning: 7000,
   error: 8000,
 };
 
@@ -87,6 +89,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const value = useMemo<ToastContextValue>(
     () => ({
       success: (msg) => push('success', msg),
+      warning: (msg) => push('warning', msg),
       error: (msg) => push('error', msg),
       info: (msg) => push('info', msg),
     }),
@@ -128,13 +131,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               className={`mt-0.5 shrink-0 ${
                 item.kind === 'success'
                   ? 'text-[var(--success)]'
-                  : item.kind === 'error'
-                    ? 'text-[var(--danger)]'
-                    : 'text-[var(--info)]'
+                  : item.kind === 'warning'
+                    ? 'text-[var(--warning)]'
+                    : item.kind === 'error'
+                      ? 'text-[var(--danger)]'
+                      : 'text-[var(--info)]'
               }`}
               aria-hidden="true"
             >
-              {item.kind === 'error' ? (
+              {item.kind === 'error' || item.kind === 'warning' ? (
                 <AlertTriangleIcon className="w-4 h-4" />
               ) : (
                 <CheckIcon className="w-4 h-4" />

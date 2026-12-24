@@ -29,6 +29,7 @@ import { ToastProvider, useToast } from './components/Toast';
 import { AccessControlTab } from './tabs/AccessControlTab';
 import { AuditLogsTab } from './tabs/AuditLogsTab';
 import { CatalogTab } from './tabs/CatalogTab';
+import { ChromePolicyTab } from './tabs/ChromePolicyTab';
 import { CompanionReleasesTab } from './tabs/CompanionReleasesTab';
 import { ItemsTab } from './tabs/ItemsTab';
 import { SecretsTab } from './tabs/SecretsTab';
@@ -40,6 +41,7 @@ type AdminTabId =
   | 'access'
   | 'secrets'
   | 'companion'
+  | 'chrome-policy'
   | 'audit';
 
 interface TabDef {
@@ -53,6 +55,7 @@ const ADMIN_TABS: readonly TabDef[] = [
   { id: 'access', label: 'Access Control' },
   { id: 'secrets', label: 'Secrets' },
   { id: 'companion', label: 'Companion Releases' },
+  { id: 'chrome-policy', label: 'Chrome Policy' },
   { id: 'audit', label: 'Audit Logs' },
 ];
 
@@ -68,6 +71,8 @@ function TabIcon({ id }: { id: AdminTabId }) {
       return <KeyIcon className="w-4 h-4 shrink-0" />;
     case 'companion':
       return <LaptopIcon className="w-4 h-4 shrink-0" />;
+    case 'chrome-policy':
+      return <ShieldCheckIcon className="w-4 h-4 shrink-0" />;
     case 'audit':
       return <ClipboardListIcon className="w-4 h-4 shrink-0" />;
   }
@@ -131,10 +136,43 @@ function AdminApp() {
 
   useEffect(() => {
     const url = new URL(window.location.href);
+    let urlDirty = false;
+
     const rawAuthError = url.searchParams.get('auth_error');
     if (rawAuthError !== null) {
       setAuthErrorMessage(friendlyAuthError(rawAuthError));
       url.searchParams.delete('auth_error');
+      urlDirty = true;
+    }
+
+    const tabParam = url.searchParams.get('tab');
+    if (tabParam === 'chrome-policy') {
+      setActiveTab('chrome-policy');
+      url.searchParams.delete('tab');
+      urlDirty = true;
+    }
+
+    const chromePolicyParam = url.searchParams.get('chrome_policy');
+    if (chromePolicyParam !== null) {
+      if (chromePolicyParam === 'connected') {
+        toast.success('Connected Google Admin for Chrome Policy sync.');
+      }
+      url.searchParams.delete('chrome_policy');
+      urlDirty = true;
+    }
+
+    const chromePolicyError = url.searchParams.get('chrome_policy_error');
+    if (chromePolicyError !== null) {
+      toast.error(
+        chromePolicyError.trim()
+          ? `Google Admin connection failed: ${chromePolicyError}`
+          : 'Google Admin connection failed.',
+      );
+      url.searchParams.delete('chrome_policy_error');
+      urlDirty = true;
+    }
+
+    if (urlDirty) {
       const cleaned = `${url.pathname}${url.search}${url.hash}`;
       window.history.replaceState({}, document.title, cleaned);
     }
@@ -154,7 +192,7 @@ function AdminApp() {
       setUnauthorizedHandler(null);
       setReauthRequiredHandler(null);
     };
-  }, [checkSession]);
+  }, [checkSession, toast]);
 
   // Periodically update clock for the admin header step-up re-auth status indicator.
   useEffect(() => {
@@ -444,6 +482,7 @@ function AdminApp() {
                 r2PublicHost={config.r2_public_host}
               />
             )}
+            {activeTab === 'chrome-policy' && <ChromePolicyTab />}
             {activeTab === 'audit' && <AuditLogsTab />}
           </div>
         )}

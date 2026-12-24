@@ -480,6 +480,12 @@ pre,
   border-color: var(--info-border);
 }
 
+.alert-success {
+  color: var(--success);
+  background-color: var(--success-soft);
+  border-color: var(--success-border);
+}
+
 /* Forms */
 .field {
   display: flex;
@@ -555,6 +561,25 @@ pre,
   cursor: pointer;
   min-block-size: 32px;
   user-select: none;
+}
+
+input[type="checkbox"][switch] {
+  accent-color: var(--brand-btn);
+  margin: 0;
+  cursor: pointer;
+  width: 1.125rem;
+  height: 1.125rem;
+  flex-shrink: 0;
+}
+
+input[type="checkbox"][switch]:focus-visible {
+  outline: 2.5px solid var(--brand);
+  outline-offset: 3px;
+}
+
+input[type="checkbox"][switch]:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .switch-input {
@@ -824,6 +849,10 @@ dialog.app-dialog::backdrop {
 
 .toast-success {
   border-inline-start: 4px solid var(--success);
+}
+
+.toast-warning {
+  border-inline-start: 4px solid var(--warning);
 }
 
 .toast-error {

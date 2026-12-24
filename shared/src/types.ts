@@ -159,12 +159,14 @@ export interface CatalogItem {
   icon_url: string | null;
   homepage_url: string | null;
   update_xml_url: string | null; // non-null when type === 'chrome_extension'
+  crx_url?: string | null; // optional direct .crx download URL for chrome_extension
   is_active: boolean;
   is_public_to_team: boolean;
   allow_downgrade: boolean;
   artifacts: ItemArtifact[]; // empty when type === 'chrome_extension'
   created_at: number;
   updated_at: number;
+  policy_sync?: ChromePolicyInlineSyncStatus;
 }
 
 export interface UserCatalogItem {
@@ -176,6 +178,7 @@ export interface UserCatalogItem {
   icon_url: string | null;
   homepage_url: string | null;
   update_xml_url: string | null;
+  crx_url?: string | null;
   allow_downgrade: boolean;
   artifacts: ItemArtifact[];
   access: 'team' | 'granted' | 'admin';
@@ -192,6 +195,7 @@ export interface CatalogItemInput {
   icon_url?: string | null;
   homepage_url?: string | null;
   update_xml_url?: string | null;
+  crx_url?: string | null;
   is_active?: boolean;
   is_public_to_team?: boolean;
   allow_downgrade?: boolean;
@@ -410,6 +414,7 @@ export interface GitHubImportResult {
   suggested_version: string;
   suggested_description: string;
   update_xml_url: string | null;
+  crx_url?: string | null;
   checksums_file: string | null;
   assets: ImportedGitHubAsset[];
 }
@@ -423,6 +428,62 @@ export interface ComputeSha256Response {
   sha256: string;
   size_bytes: number;
   source: 'server_tofu';
+}
+
+// ---------- Chrome Enterprise Core (CBCM) Cloud Policy Sync ----------
+export interface ChromePolicyInlineSyncStatus {
+  attempted: boolean;
+  ok: boolean;
+  synced_count?: number;
+  error?: string;
+}
+
+export interface ChromePolicyStatus {
+  connected: boolean;
+  uses_dedicated_admin_oauth: boolean;
+  oauth_redirect_uri: string;
+  customer_id: string;
+  org_unit_id: string | null;
+  org_unit_name: string | null;
+  admin_email: string | null;
+  auto_sync: boolean;
+  install_sources: string[];
+  unified_update_xml_url: string;
+  active_extension_count: number;
+  last_sync_at: number | null;
+  last_sync_status: 'ok' | 'error' | null;
+  last_sync_error: string | null;
+  last_synced_count: number;
+  connected_by: string | null;
+  connected_at: number | null;
+}
+
+export interface ChromePolicyConfigUpdate {
+  org_unit_id?: string | null;
+  org_unit_name?: string | null;
+  customer_id?: string;
+  auto_sync?: boolean;
+}
+
+export interface ChromePolicyOrgUnit {
+  org_unit_id: string;
+  name: string;
+  org_unit_path: string;
+}
+
+export interface ChromePolicyOrgUnitsResponse {
+  org_units: ChromePolicyOrgUnit[];
+  directory_api_available: boolean;
+  hint?: string;
+}
+
+export interface ChromePolicySyncResult {
+  ok: boolean;
+  synced_extension_ids: string[];
+  install_sources: string[];
+  org_unit_id: string;
+  synced_at: number;
+  error?: string;
 }
 
 // ---------- Audit ----------
@@ -454,6 +515,10 @@ export const AUDIT_ACTIONS = [
   'secret.tool_fetch',
   'secret.delete',
   'github.import',
+  'chrome_policy.connect',
+  'chrome_policy.disconnect',
+  'chrome_policy.update',
+  'chrome_policy.sync',
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
@@ -466,6 +531,7 @@ export const AUDIT_TARGET_TYPES = [
   'session',
   'companion_release',
   'github',
+  'chrome_policy',
 ] as const;
 export type AuditTargetType = (typeof AUDIT_TARGET_TYPES)[number];
 

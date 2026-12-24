@@ -11,7 +11,11 @@ interface CatalogItemProps {
   demoMode: boolean;
   anyOpRunning: boolean;
   actionPending: 'launch' | 'open_folder' | null;
+  extensionTogglePendingId?: string | null;
   onRequestAction: (op: 'install' | 'update' | 'uninstall', item: MergedCatalogItem) => void;
+  onInstantInstallExtension: (item: MergedCatalogItem) => void;
+  onToggleExtensionEnabled: (item: MergedCatalogItem, enabled: boolean) => void;
+  onUninstallExtension: (item: MergedCatalogItem) => void;
   onLaunch: (item: MergedCatalogItem) => void;
   onOpenFolder: (item: MergedCatalogItem) => void;
   onOpenHomepage: (url: string) => void;
@@ -24,7 +28,11 @@ export function CatalogItem({
   demoMode,
   anyOpRunning,
   actionPending,
+  extensionTogglePendingId,
   onRequestAction,
+  onInstantInstallExtension,
+  onToggleExtensionEnabled,
+  onUninstallExtension,
   onLaunch,
   onOpenFolder,
   onOpenHomepage,
@@ -39,9 +47,7 @@ export function CatalogItem({
   const hasValidExtensionTarget =
     isExtension && isValidExtensionId(item.id) && isAllowedUpdateUrl(item.update_xml_url);
 
-  const canInstall = isExtension
-    ? hasValidExtensionTarget && companionConnected && Boolean(companionPlatform)
-    : hasPlatformArtifact && companionConnected;
+  const canInstallApp = !isExtension && hasPlatformArtifact && companionConnected;
 
   const statusTone =
     item.status === 'installed'
@@ -53,6 +59,10 @@ export function CatalogItem({
           : 'border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--text-secondary)]';
 
   const canUninstallViaPolicy = isExtension && (item.isPolicyInstalled || item.isInPolicy);
+  const isExtensionInstalled =
+    isExtension &&
+    (item.status === 'installed' || item.status === 'disabled' || item.status === 'update_available');
+  const isExtensionTogglePending = extensionTogglePendingId === item.id;
 
   return (
     <li className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] p-3">
@@ -89,11 +99,33 @@ export function CatalogItem({
             </div>
 
             <div className="shrink-0">
-              {item.status === 'not_installed' && !(isExtension && item.isInPolicy) ? (
+              {isExtension ? (
+                item.status === 'not_installed' && !item.isInPolicy ? (
+                  <button
+                    type="button"
+                    onClick={() => onInstantInstallExtension(item)}
+                    disabled={!hasValidExtensionTarget}
+                    aria-label={`Install ${item.name} in Chrome`}
+                    className="inline-flex min-h-7 items-center rounded-md bg-[var(--brand)] px-2.5 py-1 text-[11px] font-medium text-[var(--brand-contrast)] hover:bg-[var(--brand-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Install in Chrome
+                  </button>
+                ) : item.status === 'update_available' ? (
+                  <button
+                    type="button"
+                    onClick={() => onInstantInstallExtension(item)}
+                    disabled={!hasValidExtensionTarget}
+                    aria-label={`Update ${item.name} in Chrome`}
+                    className="inline-flex min-h-7 items-center rounded-md bg-[var(--brand)] px-2.5 py-1 text-[11px] font-medium text-[var(--brand-contrast)] hover:bg-[var(--brand-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Update in Chrome
+                  </button>
+                ) : null
+              ) : item.status === 'not_installed' ? (
                 <button
                   type="button"
                   onClick={() => onRequestAction('install', item)}
-                  disabled={anyOpRunning || (!demoMode && !canInstall)}
+                  disabled={anyOpRunning || (!demoMode && !canInstallApp)}
                   aria-label={`Install ${item.name} with Companion`}
                   className="inline-flex min-h-7 items-center rounded-md bg-[var(--brand)] px-2.5 py-1 text-[11px] font-medium text-[var(--brand-contrast)] hover:bg-[var(--brand-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
@@ -103,16 +135,12 @@ export function CatalogItem({
                 <button
                   type="button"
                   onClick={() => onRequestAction('update', item)}
-                  disabled={anyOpRunning || (!demoMode && !canInstall)}
+                  disabled={anyOpRunning || (!demoMode && !canInstallApp)}
                   aria-label={`Update ${item.name} with Companion`}
                   className="inline-flex min-h-7 items-center rounded-md bg-[var(--brand)] px-2.5 py-1 text-[11px] font-medium text-[var(--brand-contrast)] hover:bg-[var(--brand-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Update with Companion…
                 </button>
-              ) : isExtension && !canUninstallViaPolicy ? (
-                <span className="inline-flex min-h-7 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)]">
-                  Manual install
-                </span>
               ) : null}
             </div>
           </div>
@@ -179,7 +207,7 @@ export function CatalogItem({
             </p>
           )}
 
-          {/* Secondary actions for installed utility apps & policy-managed extensions */}
+          {/* Secondary actions for installed utility apps & Chrome extensions */}
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             {!isExtension && item.installedApp && (
               <>
@@ -211,6 +239,36 @@ export function CatalogItem({
                   Uninstall…
                 </button>
               </>
+            )}
+
+            {isExtensionInstalled && item.mayDisable && (
+              <button
+                type="button"
+                aria-pressed={item.enabled}
+                disabled={isExtensionTogglePending}
+                onClick={() => onToggleExtensionEnabled(item, !item.enabled)}
+                aria-label={`${item.enabled ? 'Disable' : 'Enable'} ${item.name}`}
+                className="inline-flex min-h-7 items-center rounded-md border border-[var(--border-default)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {isExtensionTogglePending
+                  ? item.enabled
+                    ? 'Disabling…'
+                    : 'Enabling…'
+                  : item.enabled
+                    ? 'Disable'
+                    : 'Enable'}
+              </button>
+            )}
+
+            {isExtensionInstalled && !item.isPolicyInstalled && (
+              <button
+                type="button"
+                onClick={() => onUninstallExtension(item)}
+                aria-label={`Uninstall ${item.name}`}
+                className="inline-flex min-h-7 items-center rounded-md border border-[var(--danger-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--danger-text)] hover:bg-[var(--danger-bg)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Uninstall
+              </button>
             )}
 
             {isExtension && canUninstallViaPolicy && (
@@ -279,6 +337,24 @@ export function CatalogItem({
                   )}
                 </>
               )}
+
+              {isExtension &&
+                companionConnected &&
+                companionPlatform &&
+                item.status === 'not_installed' &&
+                !item.isInPolicy && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      disabled={anyOpRunning || (!demoMode && !hasValidExtensionTarget)}
+                      onClick={() => onRequestAction('install', item)}
+                      aria-label={`Policy install ${item.name} with Companion`}
+                      className="inline-flex min-h-6 items-center rounded border border-[var(--border-default)] bg-[var(--surface-card)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Policy Install (Companion)
+                    </button>
+                  </div>
+                )}
 
               {homepageUrl && (
                 <div>

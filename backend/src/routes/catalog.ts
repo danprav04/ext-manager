@@ -35,6 +35,7 @@ interface CatalogItemJoinRow {
   icon_url: string | null;
   homepage_url: string | null;
   update_xml_url: string | null;
+  crx_url: string | null;
   is_active: number;
   is_public_to_team: number;
   allow_downgrade: number;
@@ -59,7 +60,7 @@ async function loadItemWithAuthz(
   const row = await db
     .prepare(
       `SELECT ci.id, ci.type, ci.name, ci.description, ci.version, ci.icon_url, ci.homepage_url,
-              cm.update_xml_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade,
+              cm.update_xml_url, cm.crx_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade,
               EXISTS(SELECT 1 FROM item_access ia WHERE ia.item_id = ci.id AND ia.email = ?) AS has_grant
        FROM catalog_items ci
        LEFT JOIN chrome_extension_meta cm ON cm.item_id = ci.id
@@ -89,7 +90,7 @@ catalogRoutes.get('/', async (c) => {
     user.role === 'admin'
       ? c.env.DB.prepare(
           `SELECT ci.id, ci.type, ci.name, ci.description, ci.version, ci.icon_url, ci.homepage_url,
-                  cm.update_xml_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade
+                  cm.update_xml_url, cm.crx_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade
            FROM catalog_items ci
            LEFT JOIN chrome_extension_meta cm ON cm.item_id = ci.id
            WHERE ci.is_active = 1
@@ -97,7 +98,7 @@ catalogRoutes.get('/', async (c) => {
         )
       : c.env.DB.prepare(
           `SELECT ci.id, ci.type, ci.name, ci.description, ci.version, ci.icon_url, ci.homepage_url,
-                  cm.update_xml_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade
+                  cm.update_xml_url, cm.crx_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade
            FROM catalog_items ci
            LEFT JOIN chrome_extension_meta cm ON cm.item_id = ci.id
            WHERE ci.is_active = 1
@@ -144,6 +145,7 @@ catalogRoutes.get('/', async (c) => {
     icon_url: row.icon_url,
     homepage_url: row.homepage_url,
     update_xml_url: row.type === 'chrome_extension' ? (row.update_xml_url ?? null) : null,
+    crx_url: row.type === 'chrome_extension' ? (row.crx_url ?? null) : null,
     allow_downgrade: row.allow_downgrade === 1,
     artifacts: row.type === 'utility_app' ? (artifactsByItem.get(row.id) ?? []) : [],
     access:

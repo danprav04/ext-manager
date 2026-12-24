@@ -10,6 +10,10 @@ import {
   type CatalogItem,
   type CatalogItemInput,
   type CatalogItemUpdate,
+  type ChromePolicyConfigUpdate,
+  type ChromePolicyOrgUnitsResponse,
+  type ChromePolicyStatus,
+  type ChromePolicySyncResult,
   type CompanionRelease,
   type CompanionReleaseInput,
   type ComputeSha256Request,
@@ -434,6 +438,40 @@ export const api = {
     return apiRequest<AuditLogPage>(`/api/admin/audit-logs${suffix}`, {
       signal,
       cache: 'no-store',
+    });
+  },
+
+  // Admin: Chrome Enterprise Core (CBCM) Cloud Policy Sync
+  getChromePolicyStatus(signal?: AbortSignal): Promise<ChromePolicyStatus> {
+    return apiRequest<ChromePolicyStatus>('/api/admin/chrome-policy/status', {
+      signal,
+      cache: 'no-store',
+    });
+  },
+
+  updateChromePolicyConfig(update: ChromePolicyConfigUpdate): Promise<ChromePolicyStatus> {
+    return apiRequest<ChromePolicyStatus>('/api/admin/chrome-policy/config', {
+      method: 'PUT',
+      body: update,
+    });
+  },
+
+  listChromePolicyOrgUnits(signal?: AbortSignal): Promise<ChromePolicyOrgUnitsResponse> {
+    return apiRequest<ChromePolicyOrgUnitsResponse>('/api/admin/chrome-policy/orgunits', {
+      signal,
+      cache: 'no-store',
+    });
+  },
+
+  syncChromePolicy(): Promise<ChromePolicySyncResult> {
+    return apiRequest<ChromePolicySyncResult>('/api/admin/chrome-policy/sync', {
+      method: 'POST',
+    });
+  },
+
+  disconnectChromePolicy(): Promise<ChromePolicyStatus> {
+    return apiRequest<ChromePolicyStatus>('/api/admin/chrome-policy/disconnect', {
+      method: 'POST',
     });
   },
 };

@@ -468,27 +468,56 @@ export function CatalogTab({ onOpenInstallExtension }: CatalogTabProps = {}) {
                       </div>
                     </div>
 
-                    {safeUpdateUrl && (
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[var(--text-muted)] font-semibold">
-                          {isCwsUpdateUrl(safeUpdateUrl) ? 'Chrome Web Store' : 'Update manifest'}
-                        </span>
-                        <a
-                          href={safeUpdateUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-[var(--brand)] font-medium hover:underline"
-                        >
-                          <span>{isCwsUpdateUrl(safeUpdateUrl) ? 'Open CWS update URL' : 'Open update.xml'}</span>
-                          <ExternalLinkIcon className="w-3.5 h-3.5" />
-                        </a>
-                      </div>
-                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      {!isCwsUpdateUrl(safeUpdateUrl) ? (
+                        <>
+                          <a
+                            href={`/api/extensions/crx/${encodeURIComponent(item.id)}.crx`}
+                            className="btn btn-primary btn-sm"
+                          >
+                            <DownloadIcon className="w-3.5 h-3.5" />
+                            <span>Install in Chrome</span>
+                          </a>
+                          {safeUpdateUrl && (
+                            <a
+                              href={safeUpdateUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[var(--brand)] font-medium hover:underline"
+                            >
+                              <span>Open update.xml</span>
+                              <ExternalLinkIcon className="w-3.5 h-3.5" />
+                            </a>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <a
+                            href={`https://chromewebstore.google.com/detail/${encodeURIComponent(item.id)}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn btn-primary btn-sm"
+                          >
+                            <ExternalLinkIcon className="w-3.5 h-3.5" />
+                            <span>Open in Chrome Web Store</span>
+                          </a>
+                          {safeUpdateUrl && (
+                            <a
+                              href={safeUpdateUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[var(--brand)] font-medium hover:underline"
+                            >
+                              <span>Open CWS update URL</span>
+                              <ExternalLinkIcon className="w-3.5 h-3.5" />
+                            </a>
+                          )}
+                        </>
+                      )}
+                    </div>
 
                     <p className="m-0 text-[var(--text-muted)] border-t border-[var(--border)] pt-2">
-                      Install via the <strong>ExtManager Chrome Extension</strong> paired with the Companion App.
-                      {!isCwsUpdateUrl(safeUpdateUrl) &&
-                        ' Off-store update.xml force-installs on Windows require AD/MDM or Chrome Enterprise Core.'}
+                      Click <strong>Install in Chrome</strong> for instant 1-click install (requires Chrome Enterprise Core Cloud Allowlist), or install via the <strong>ExtManager Chrome Extension</strong>.
                     </p>
                   </div>
                 ) : (

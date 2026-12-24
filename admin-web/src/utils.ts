@@ -158,6 +158,10 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   'secret.tool_fetch': 'Tool secret fetch',
   'secret.delete': 'Delete secret',
   'github.import': 'GitHub import',
+  'chrome_policy.connect': 'Connect Chrome Policy',
+  'chrome_policy.disconnect': 'Disconnect Chrome Policy',
+  'chrome_policy.update': 'Update Chrome Policy',
+  'chrome_policy.sync': 'Sync Chrome Policy',
 };
 
 export const AUDIT_TARGET_LABELS: Record<AuditTargetType, string> = {
@@ -169,6 +173,7 @@ export const AUDIT_TARGET_LABELS: Record<AuditTargetType, string> = {
   session: 'Session',
   companion_release: 'Companion release',
   github: 'GitHub',
+  chrome_policy: 'Chrome Policy',
 };
 
 const dateTimeFormatter = new Intl.DateTimeFormat(undefined, {
