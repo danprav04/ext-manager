@@ -152,7 +152,7 @@ export function InstallExtensionDialog({
     () =>
       getCompanionInstallerLinks(
         platform,
-        companion?.version ?? '2.3.1',
+        companion?.version ?? '2.3.2',
         companion?.url ?? null,
         config.companionReleasesUrl,
       ),
@@ -242,7 +242,7 @@ export function InstallExtensionDialog({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-col gap-0.5 min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    <code className="badge font-mono">v{companion?.version ?? '2.3.1'}</code>
+                    <code className="badge font-mono">v{companion?.version ?? '2.3.2'}</code>
                     <span className="text-[var(--text-muted)]">{PLATFORM_LABELS[platform]}</span>
                   </div>
                   <p className="m-0 text-xs text-[var(--text-muted)]">{primaryInstaller.note}</p>

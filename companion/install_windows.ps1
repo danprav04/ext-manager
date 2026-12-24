@@ -332,16 +332,27 @@ foreach ($protoKey in @($HklmProtoKeyPath, $HkcuProtoKeyPath)) {
     Set-ItemProperty -Path $cmdKey -Name '(Default)' -Value $ProtoCommand
 }
 
-# Optionally enroll Windows Chrome into Chrome Enterprise Core (CBCM) so off-store ExtensionInstallForcelist is honored.
+# Optionally enroll Windows Chrome into Chrome Enterprise Core (CBCM) so off-store policies are honored.
 $NormalizedCbcmToken = $CbcmEnrollmentToken.Trim()
 if ($NormalizedCbcmToken) {
     if ($NormalizedCbcmToken -notmatch '^[A-Za-z0-9._-]{8,256}$') {
         throw 'Invalid -CbcmEnrollmentToken format (expected 8-256 characters of A-Za-z0-9._-).'
     }
     $PolicyKeyPath = 'HKLM:\SOFTWARE\Policies\Google\Chrome'
-    New-Item -Path $PolicyKeyPath -Force | Out-Null
-    Set-ItemProperty -Path $PolicyKeyPath -Name 'CloudManagementEnrollmentToken' -Value $NormalizedCbcmToken -Type String
-    Write-Output "Configured HKLM:\SOFTWARE\Policies\Google\Chrome\CloudManagementEnrollmentToken (length=$($NormalizedCbcmToken.Length))"
+    $ExistingCbcm = $null
+    if (Test-Path -LiteralPath $PolicyKeyPath) {
+        $prop = Get-ItemProperty -LiteralPath $PolicyKeyPath -Name 'CloudManagementEnrollmentToken' -ErrorAction SilentlyContinue
+        if ($null -ne $prop -and $null -ne $prop.CloudManagementEnrollmentToken) {
+            $ExistingCbcm = ([string]$prop.CloudManagementEnrollmentToken).Trim()
+        }
+    }
+    if ($ExistingCbcm -and -not $ExistingCbcm.Equals($NormalizedCbcmToken, [System.StringComparison]::OrdinalIgnoreCase)) {
+        Write-Warning 'Chrome on this computer is already enrolled in another organization (CloudManagementEnrollmentToken is already set). Skipping CBCM enrollment to avoid breaking existing IT policy.'
+    } else {
+        New-Item -Path $PolicyKeyPath -Force | Out-Null
+        Set-ItemProperty -Path $PolicyKeyPath -Name 'CloudManagementEnrollmentToken' -Value $NormalizedCbcmToken -Type String
+        Write-Output "Configured HKLM:\SOFTWARE\Policies\Google\Chrome\CloudManagementEnrollmentToken (length=$($NormalizedCbcmToken.Length))"
+    }
 }
 
 Write-Output "Installed ExtManager companion v2 to $InstallDir"

@@ -70,8 +70,8 @@ Root: HKCU; Subkey: "Software\Classes\extmanager"; ValueType: string; ValueName:
 Root: HKCU; Subkey: "Software\Classes\extmanager"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\extmanager\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\python\pythonw.exe"" -I ""{app}\ext_manager_host.py"" --handle-uri ""%1"""
 #if CbcmEnrollmentToken != ""
-; Chrome Enterprise Core (CBCM) enrollment token so Windows Chrome honors off-store ExtensionInstallForcelist
-Root: HKLM; Subkey: "SOFTWARE\Policies\Google\Chrome"; ValueType: string; ValueName: "CloudManagementEnrollmentToken"; ValueData: "{#CbcmEnrollmentToken}"; Flags: uninsdeletevalue
+; Chrome Enterprise Core (CBCM) enrollment token — ONLY written when no other organization already manages Chrome
+Root: HKLM; Subkey: "SOFTWARE\Policies\Google\Chrome"; ValueType: string; ValueName: "CloudManagementEnrollmentToken"; ValueData: "{#CbcmEnrollmentToken}"; Check: ShouldWriteCbcmToken
 #endif
 
 [Run]
@@ -91,3 +91,55 @@ Type: files; Name: "{app}\policy.lock"
 Type: files; Name: "{app}\used_jtis.json"
 Type: filesandordirs; Name: "{app}\extmanager\__pycache__"
 Type: filesandordirs; Name: "{app}\__pycache__"
+
+#if CbcmEnrollmentToken != ""
+[Code]
+var
+  CbcmConflictWarned: Boolean;
+
+function ShouldWriteCbcmToken(): Boolean;
+var
+  ExistingToken: String;
+  TargetToken: String;
+begin
+  TargetToken := Trim('{#CbcmEnrollmentToken}');
+  if RegQueryStringValue(HKEY_LOCAL_MACHINE, 'SOFTWARE\Policies\Google\Chrome', 'CloudManagementEnrollmentToken', ExistingToken) then
+  begin
+    ExistingToken := Trim(ExistingToken);
+    if (ExistingToken <> '') and (CompareText(ExistingToken, TargetToken) <> 0) then
+    begin
+      if (not CbcmConflictWarned) and (not WizardSilent) then
+      begin
+        CbcmConflictWarned := True;
+        MsgBox(
+          'Chrome on this computer is already managed by another organization.' + #13#10 + #13#10 +
+          'ExtManager Companion will be installed for desktop utility apps, and your organization''s existing Chrome Enterprise enrollment will NOT be modified.',
+          mbInformation,
+          MB_OK
+        );
+      end;
+      Result := False;
+      Exit;
+    end;
+  end;
+  Result := True;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ExistingToken: String;
+  TargetToken: String;
+begin
+  if CurUninstallStep = usPostUninstall then
+  begin
+    TargetToken := Trim('{#CbcmEnrollmentToken}');
+    if RegQueryStringValue(HKEY_LOCAL_MACHINE, 'SOFTWARE\Policies\Google\Chrome', 'CloudManagementEnrollmentToken', ExistingToken) then
+    begin
+      if CompareText(Trim(ExistingToken), TargetToken) = 0 then
+      begin
+        RegDeleteValue(HKEY_LOCAL_MACHINE, 'SOFTWARE\Policies\Google\Chrome', 'CloudManagementEnrollmentToken');
+      end;
+    end;
+  end;
+end;
+#endif
