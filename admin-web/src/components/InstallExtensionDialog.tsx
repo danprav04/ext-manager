@@ -192,30 +192,47 @@ export function InstallExtensionDialog({
           </select>
         </div>
 
-        {/* Option 1 — Standalone 1-Click Install via Companion */}
+        {/* Option 1 — 1-Click Install in Chrome (same-origin CRX via Chrome Cloud Policy) */}
         <section className="surface-subtle p-4 flex flex-col gap-3" aria-labelledby="install-opt-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="badge badge-brand">Option 1</span>
             <h2 id="install-opt-1" className="m-0 text-sm font-semibold text-[var(--text-primary)]">
-              Standalone 1-Click Install via Companion
+              1-Click Install in Chrome
             </h2>
           </div>
           <p className="m-0 text-xs text-[var(--text-secondary)] leading-relaxed">
-            Opens the local Companion App, shows a native OS confirmation dialog for pinned ID{' '}
-            <code className="font-mono">{config.extensionId}</code>, and registers the extension via Chrome&apos;s{' '}
-            <code className="font-mono">ExtensionInstallForcelist</code> policy (requires Companion{' '}
-            <code className="font-mono">v2.1.0+</code> installed via the one-file installer below).
+            {isPlatformWindows(platform) ? (
+              <>
+                First run the Windows installer below and open <code className="font-mono">chrome://restart</code> once
+                so Chrome enrolls in Cloud Policy. If the Manager extension does not appear automatically within ~15
+                seconds, click below to install pinned ID <code className="font-mono">{config.extensionId}</code> in
+                one click (just like the other catalog extensions).
+              </>
+            ) : (
+              <>
+                Click <strong>Install in Chrome</strong> for instant installation, or launch the local Companion App to
+                register pinned ID <code className="font-mono">{config.extensionId}</code> via Linux Chrome policy.
+              </>
+            )}
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <a
-              href={MANAGER_EXTENSION_LAUNCH_URI}
+              href={`/api/extensions/crx/${encodeURIComponent(config.extensionId)}.crx`}
               className="btn btn-primary"
               autoFocus
             >
               <PuzzleIcon className="w-4 h-4 shrink-0" />
-              <span>Launch Companion to Install</span>
-              <ExternalLinkIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>Install in Chrome</span>
             </a>
+            {!isPlatformWindows(platform) && (
+              <a
+                href={MANAGER_EXTENSION_LAUNCH_URI}
+                className="btn btn-secondary"
+              >
+                <ExternalLinkIcon className="w-3.5 h-3.5 shrink-0" />
+                <span>Launch Companion to Install</span>
+              </a>
+            )}
           </div>
           <div className="code-copy-box">
             <span className="text-[var(--text-muted)] font-semibold shrink-0">Extension ID:</span>

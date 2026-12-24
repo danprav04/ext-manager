@@ -177,6 +177,37 @@ extensionsPublicRoutes.get('/update.xml', async (c) => {
   });
 });
 
+const MANAGER_FALLBACK_UPDATE_XML_URL =
+  'https://github.com/danprav04/ext-manager/releases/latest/download/update.xml';
+
+async function loadPublicExtensionRow(
+  env: AppEnv['Bindings'],
+  id: string,
+): Promise<PublicExtensionRow | null> {
+  const row = await env.DB.prepare(
+    `SELECT ci.id, ci.name, ci.description, ci.version, cm.update_xml_url, cm.crx_url
+     FROM catalog_items ci
+     JOIN chrome_extension_meta cm ON cm.item_id = ci.id
+     WHERE ci.id = ? AND ci.type = 'chrome_extension' AND ci.is_active = 1`,
+  )
+    .bind(id)
+    .first<PublicExtensionRow>();
+  if (row) return row;
+
+  const managerExtId = env.MANAGER_EXTENSION_ID?.trim() ?? '';
+  if (managerExtId && id === managerExtId) {
+    return {
+      id: managerExtId,
+      name: 'Team Tool & Extension Catalog',
+      description: 'ExtManager Chrome Extension for browsing and managing approved team tools.',
+      version: 'latest',
+      update_xml_url: MANAGER_FALLBACK_UPDATE_XML_URL,
+      crx_url: null,
+    };
+  }
+  return null;
+}
+
 extensionsPublicRoutes.get('/crx/:file', async (c) => {
   const file = c.req.param('file');
   const fileMatch = CRX_FILE_RE.exec(file);
@@ -185,14 +216,7 @@ extensionsPublicRoutes.get('/crx/:file', async (c) => {
   }
   const id = fileMatch[1];
 
-  const row = await c.env.DB.prepare(
-    `SELECT ci.id, ci.name, ci.description, ci.version, cm.update_xml_url, cm.crx_url
-     FROM catalog_items ci
-     JOIN chrome_extension_meta cm ON cm.item_id = ci.id
-     WHERE ci.id = ? AND ci.type = 'chrome_extension' AND ci.is_active = 1`,
-  )
-    .bind(id)
-    .first<PublicExtensionRow>();
+  const row = await loadPublicExtensionRow(c.env, id);
 
   if (!row || isCwsOnlyExtension(row.update_xml_url, row.crx_url)) {
     throw new AppError(404, 'NOT_FOUND', 'Extension package not found');
@@ -341,14 +365,7 @@ extensionsPublicRoutes.get('/install/:id', async (c) => {
     throw new AppError(404, 'NOT_FOUND', 'Extension not found');
   }
 
-  const row = await c.env.DB.prepare(
-    `SELECT ci.id, ci.name, ci.description, ci.version, cm.update_xml_url, cm.crx_url
-     FROM catalog_items ci
-     JOIN chrome_extension_meta cm ON cm.item_id = ci.id
-     WHERE ci.id = ? AND ci.type = 'chrome_extension' AND ci.is_active = 1`,
-  )
-    .bind(id)
-    .first<PublicExtensionRow>();
+  const row = await loadPublicExtensionRow(c.env, id);
 
   if (!row) {
     throw new AppError(404, 'NOT_FOUND', 'Extension not found or inactive');

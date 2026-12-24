@@ -533,6 +533,17 @@ describe('Architecture 1: Public CRX/Omaha endpoints & Chrome Policy API sync', 
           },
           updateMask: { paths: 'appInstallType' },
         },
+        {
+          policyTargetKey: {
+            targetResource: 'orgunits/03ph8a2z2211223',
+            additionalTargetKeys: { app_id: `chrome:${EXT_ID_1}` },
+          },
+          policyValue: {
+            policySchema: 'chrome.users.apps.AppInstallationUrl',
+            value: { installationUrl: `${BASE}/api/extensions/update.xml` },
+          },
+          updateMask: { paths: 'installationUrl' },
+        },
       ],
     });
 

@@ -21,7 +21,20 @@ export const CHROME_POLICY_SECRET_AAD = {
 const ORG_UNIT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const DIRECTORY_API_BASE = 'https://admin.googleapis.com/admin/directory/v1';
 const CHROME_POLICY_API_BASE = 'https://chromepolicy.googleapis.com/v1';
-const BATCH_CHUNK_SIZE = 100;
+const BATCH_CHUNK_SIZE = 50;
+const CWS_UPDATE_HOST = 'clients2.google.com';
+const CWS_UPDATE_PATH = '/service/update2/crx';
+
+function isSelfHostedExtension(updateXmlUrl: string | null, crxUrl: string | null): boolean {
+  if (crxUrl && crxUrl.trim().length > 0) return true;
+  if (!updateXmlUrl) return true;
+  try {
+    const u = new URL(updateXmlUrl);
+    return !(u.hostname.toLowerCase() === CWS_UPDATE_HOST && u.pathname === CWS_UPDATE_PATH);
+  } catch {
+    return true;
+  }
+}
 
 export interface ChromePolicyConfigRow {
   id: string;
@@ -281,15 +294,18 @@ export async function syncAllowlistToChromePolicy(
 
   const managerExtId = env.MANAGER_EXTENSION_ID?.trim() ?? '';
   const { results: activeRows } = await env.DB.prepare(
-    `SELECT id
-     FROM catalog_items
-     WHERE type = 'chrome_extension' AND is_active = 1
-     ORDER BY id ASC`,
-  ).all<{ id: string }>();
+    `SELECT ci.id, cm.update_xml_url, cm.crx_url
+     FROM catalog_items ci
+     LEFT JOIN chrome_extension_meta cm ON cm.item_id = ci.id
+     WHERE ci.type = 'chrome_extension' AND ci.is_active = 1
+     ORDER BY ci.id ASC`,
+  ).all<{ id: string; update_xml_url: string | null; crx_url: string | null }>();
 
-  const syncedExtensionIds = activeRows
-    .map((r) => r.id)
-    .filter((id) => id !== managerExtId && isValidExtensionId(id));
+  const syncedExtensions = activeRows.filter(
+    (r) => r.id !== managerExtId && isValidExtensionId(r.id),
+  );
+  const syncedExtensionIds = syncedExtensions.map((r) => r.id);
+  const unifiedUpdateXmlUrl = buildUnifiedUpdateXmlUrl(env);
 
   const removedIds = Array.from(
     new Set(
@@ -322,7 +338,7 @@ export async function syncAllowlistToChromePolicy(
 
     // Note: Chrome Policy API requires all targets in a single batchModify call to share the same
     // additionalTargetKeys key names, so AppExtensionInstallSources (no additionalTargetKeys) and
-    // InstallType (app_id additionalTargetKey) are sent as separate batchModify requests.
+    // per-app InstallType/AppInstallationUrl (app_id additionalTargetKey) are sent separately.
     if (installSources.length > 0) {
       const installSourcesRes = await fetch(batchModifyUrl, {
         method: 'POST',
@@ -353,27 +369,42 @@ export async function syncAllowlistToChromePolicy(
       }
     }
 
-    for (let i = 0; i < syncedExtensionIds.length; i += BATCH_CHUNK_SIZE) {
-      const chunk = syncedExtensionIds.slice(i, i + BATCH_CHUNK_SIZE);
+    for (let i = 0; i < syncedExtensions.length; i += BATCH_CHUNK_SIZE) {
+      const chunk = syncedExtensions.slice(i, i + BATCH_CHUNK_SIZE);
+      const requests: Array<Record<string, unknown>> = [];
+      for (const ext of chunk) {
+        const policyTargetKey = {
+          targetResource,
+          additionalTargetKeys: { app_id: `chrome:${ext.id}` },
+        };
+        requests.push({
+          policyTargetKey,
+          policyValue: {
+            policySchema: 'chrome.users.apps.InstallType',
+            value: { appInstallType: 'ALLOWED' },
+          },
+          updateMask: { paths: 'appInstallType' },
+        });
+        // Google Chrome Policy API requires an explicit AppInstallationUrl for self-hosted (non-CWS) apps.
+        if (isSelfHostedExtension(ext.update_xml_url, ext.crx_url)) {
+          requests.push({
+            policyTargetKey,
+            policyValue: {
+              policySchema: 'chrome.users.apps.AppInstallationUrl',
+              value: { installationUrl: unifiedUpdateXmlUrl },
+            },
+            updateMask: { paths: 'installationUrl' },
+          });
+        }
+      }
+
       const installTypeRes = await fetch(batchModifyUrl, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${accessToken}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          requests: chunk.map((extId) => ({
-            policyTargetKey: {
-              targetResource,
-              additionalTargetKeys: { app_id: `chrome:${extId}` },
-            },
-            policyValue: {
-              policySchema: 'chrome.users.apps.InstallType',
-              value: { appInstallType: 'ALLOWED' },
-            },
-            updateMask: { paths: 'appInstallType' },
-          })),
-        }),
+        body: JSON.stringify({ requests }),
       });
       if (!installTypeRes.ok) {
         throw new Error(
