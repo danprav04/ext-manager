@@ -179,6 +179,8 @@ extensionsPublicRoutes.get('/update.xml', async (c) => {
 
 const MANAGER_FALLBACK_UPDATE_XML_URL =
   'https://github.com/danprav04/ext-manager/releases/latest/download/update.xml';
+const MANAGER_FALLBACK_CRX_URL =
+  'https://github.com/danprav04/ext-manager/releases/download/v2.4.2/extmanager-extension-0.2.1.crx';
 
 async function loadPublicExtensionRow(
   env: AppEnv['Bindings'],
@@ -208,6 +210,47 @@ async function loadPublicExtensionRow(
   return null;
 }
 
+function parseRetryDelayMs(res: Response, fallbackMs: number): number {
+  const retryAfter = res.headers.get('Retry-After');
+  if (!retryAfter) return fallbackMs;
+  const seconds = Number.parseInt(retryAfter.trim(), 10);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(seconds * 1000, 2000);
+  }
+  return fallbackMs;
+}
+
+async function fetchAllowlistedWithRetry(
+  url: string,
+  allowedGithubOwners: readonly string[],
+  r2PublicHost: string | null,
+  headers: Record<string, string>,
+): Promise<Response | null> {
+  let res: Response | null = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const fetched = await fetchAllowlistedWithRedirects(
+      url,
+      allowedGithubOwners,
+      r2PublicHost,
+      headers,
+    );
+    res = fetched.response;
+    if (res.ok || (res.status !== 429 && res.status !== 503)) {
+      return res;
+    }
+    const delayMs = parseRetryDelayMs(res, 500 * (attempt + 1));
+    try {
+      await res.body?.cancel();
+    } catch {
+      // ignore cancel errors
+    }
+    if (attempt < 2) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  return res;
+}
+
 extensionsPublicRoutes.get('/crx/:file', async (c) => {
   const file = c.req.param('file');
   const fileMatch = CRX_FILE_RE.exec(file);
@@ -224,6 +267,15 @@ extensionsPublicRoutes.get('/crx/:file', async (c) => {
 
   const allowedGithubOwners = getAllowedGithubOwners(c.env.ALLOWED_GITHUB_OWNERS);
   const r2PublicHost = getR2PublicHost(c.env.R2_PUBLIC_HOST);
+  const publicBase = normalizeOrigin(c.env.PUBLIC_BASE_URL);
+  const cache = typeof caches !== 'undefined' ? (caches as unknown as { default?: Cache }).default : undefined;
+
+  let execCtx: { waitUntil(p: Promise<unknown>): void } | null = null;
+  try {
+    execCtx = c.executionCtx;
+  } catch {
+    execCtx = null;
+  }
 
   let resolvedCrxUrl: string | null = row.crx_url?.trim() || null;
 
@@ -232,55 +284,92 @@ extensionsPublicRoutes.get('/crx/:file', async (c) => {
       throw new AppError(404, 'NOT_FOUND', 'Extension package URL is not configured');
     }
 
-    const { response: xmlRes } = await fetchAllowlistedWithRedirects(
-      row.update_xml_url,
-      allowedGithubOwners,
-      r2PublicHost,
-      {
-        'User-Agent': 'ToolManager-Worker/2.0',
-        Accept: 'application/xml,text/xml,*/*',
-      },
-    );
-
-    if (!xmlRes.ok) {
-      throw new AppError(
-        502,
-        'UPSTREAM_ERROR',
-        `Failed to fetch extension update manifest (HTTP ${xmlRes.status})`,
-      );
+    const xmlCacheKey = `${publicBase}/_cache/xml-codebase/${id}?u=${encodeURIComponent(row.update_xml_url)}`;
+    if (cache) {
+      try {
+        const cachedCodebase = await cache.match(xmlCacheKey);
+        if (cachedCodebase) {
+          const text = (await cachedCodebase.text()).trim();
+          if (text) resolvedCrxUrl = text;
+        }
+      } catch {
+        // Ignore cache read error.
+      }
     }
 
-    const xmlText = await readBoundedText(xmlRes, MAX_UPDATE_XML_BYTES, 'Update manifest');
-    const codebase = extractCodebaseFromUpdateXml(xmlText, row.id);
-    if (!codebase) {
-      throw new AppError(
-        502,
-        'UPSTREAM_ERROR',
-        'Update manifest did not contain a valid codebase URL for this extension',
-      );
-    }
-
-    if (
-      hasRawPathTraversal(codebase) ||
-      !isAllowedDownloadUrl(codebase, {
+    if (!resolvedCrxUrl) {
+      const xmlRes = await fetchAllowlistedWithRetry(
+        row.update_xml_url,
         allowedGithubOwners,
         r2PublicHost,
-        allowCwsUpdateUrl: false,
-      })
-    ) {
-      throw new AppError(
-        502,
-        'UPSTREAM_ERROR',
-        'Resolved extension codebase URL is not allowlisted',
+        {
+          'User-Agent': 'ToolManager-Worker/2.0',
+          Accept: 'application/xml,text/xml,*/*',
+        },
       );
-    }
 
-    resolvedCrxUrl = codebase;
+      if (!xmlRes || !xmlRes.ok) {
+        const managerExtId = c.env.MANAGER_EXTENSION_ID?.trim() ?? '';
+        const isTransient = !xmlRes || xmlRes.status === 429 || xmlRes.status === 503;
+        if (managerExtId && id === managerExtId && isTransient) {
+          resolvedCrxUrl = MANAGER_FALLBACK_CRX_URL;
+        } else {
+          throw new AppError(
+            502,
+            'UPSTREAM_ERROR',
+            `Failed to fetch extension update manifest (HTTP ${xmlRes?.status ?? 502})`,
+          );
+        }
+      } else {
+        const xmlText = await readBoundedText(xmlRes, MAX_UPDATE_XML_BYTES, 'Update manifest');
+        const codebase = extractCodebaseFromUpdateXml(xmlText, row.id);
+        if (!codebase) {
+          throw new AppError(
+            502,
+            'UPSTREAM_ERROR',
+            'Update manifest did not contain a valid codebase URL for this extension',
+          );
+        }
+
+        if (
+          hasRawPathTraversal(codebase) ||
+          !isAllowedDownloadUrl(codebase, {
+            allowedGithubOwners,
+            r2PublicHost,
+            allowCwsUpdateUrl: false,
+          })
+        ) {
+          throw new AppError(
+            502,
+            'UPSTREAM_ERROR',
+            'Resolved extension codebase URL is not allowlisted',
+          );
+        }
+
+        resolvedCrxUrl = codebase;
+        if (cache && execCtx) {
+          execCtx.waitUntil(
+            cache
+              .put(
+                xmlCacheKey,
+                new Response(codebase, {
+                  status: 200,
+                  headers: {
+                    'Content-Type': 'text/plain; charset=utf-8',
+                    'Cache-Control': 'public, max-age=300',
+                  },
+                }),
+              )
+              .catch(() => {
+                // Ignore cache write error.
+              }),
+          );
+        }
+      }
+    }
   }
 
-  const publicBase = normalizeOrigin(c.env.PUBLIC_BASE_URL);
   const cacheKeyUrl = `${publicBase}/_cache/crx/${id}?v=${encodeURIComponent(row.version)}&u=${encodeURIComponent(resolvedCrxUrl)}`;
-  const cache = typeof caches !== 'undefined' ? (caches as unknown as { default?: Cache }).default : undefined;
 
   if (cache) {
     try {
@@ -296,25 +385,12 @@ extensionsPublicRoutes.get('/crx/:file', async (c) => {
     }
   }
 
-  let crxRes: Response | null = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const fetched = await fetchAllowlistedWithRedirects(
-      resolvedCrxUrl,
-      allowedGithubOwners,
-      r2PublicHost,
-      { 'User-Agent': 'ToolManager-Worker/2.0' },
-    );
-    crxRes = fetched.response;
-    if (crxRes.ok || (crxRes.status !== 429 && crxRes.status !== 503)) {
-      break;
-    }
-    try {
-      await crxRes.body?.cancel();
-    } catch {
-      // ignore cancel errors
-    }
-    await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
-  }
+  const crxRes = await fetchAllowlistedWithRetry(
+    resolvedCrxUrl,
+    allowedGithubOwners,
+    r2PublicHost,
+    { 'User-Agent': 'ToolManager-Worker/2.0' },
+  );
 
   if (!crxRes || !crxRes.ok) {
     throw new AppError(
@@ -332,25 +408,17 @@ extensionsPublicRoutes.get('/crx/:file', async (c) => {
     headers.set('Content-Length', contentLength);
   }
 
-  if (cache && crxRes.body) {
-    let execCtx: { waitUntil(p: Promise<unknown>): void } | null = null;
-    try {
-      execCtx = c.executionCtx;
-    } catch {
-      execCtx = null;
-    }
-    if (execCtx) {
-      const [clientStream, cacheStream] = crxRes.body.tee();
-      const cacheHeaders = new Headers(headers);
-      cacheHeaders.set('Cache-Control', 'public, max-age=3600');
-      const cacheResponse = new Response(cacheStream, { status: 200, headers: cacheHeaders });
-      execCtx.waitUntil(
-        cache.put(cacheKeyUrl, cacheResponse).catch(() => {
-          // Ignore edge cache write failures.
-        }),
-      );
-      return new Response(clientStream, { status: 200, headers });
-    }
+  if (cache && execCtx && crxRes.body) {
+    const [clientStream, cacheStream] = crxRes.body.tee();
+    const cacheHeaders = new Headers(headers);
+    cacheHeaders.set('Cache-Control', 'public, max-age=3600');
+    const cacheResponse = new Response(cacheStream, { status: 200, headers: cacheHeaders });
+    execCtx.waitUntil(
+      cache.put(cacheKeyUrl, cacheResponse).catch(() => {
+        // Ignore edge cache write failures.
+      }),
+    );
+    return new Response(clientStream, { status: 200, headers });
   }
 
   return new Response(crxRes.body, {
