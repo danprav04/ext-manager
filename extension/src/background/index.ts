@@ -501,6 +501,9 @@ async function handleMessage<T extends ExtensionRequest>(
         expires_at: result.data.session.expires_at,
         user: result.data.user,
       });
+      if (result.data.user.approval_status !== 'approved') {
+        await chrome.storage.local.remove(CATALOG_CACHE_STORAGE_KEY);
+      }
       return { ok: true, data: result.data } as ExtensionResponseMap[T['type']];
     }
 
@@ -526,6 +529,15 @@ async function handleMessage<T extends ExtensionRequest>(
         onUnauthorized: clearStoredAuth,
       });
       if (!result.ok) {
+        if (result.code === 'ACCOUNT_PENDING') {
+          await Promise.all([
+            writeStoredAuth({
+              ...auth,
+              user: { ...auth.user, approval_status: 'pending', approved_by: null, approved_at: null },
+            }),
+            chrome.storage.local.remove(CATALOG_CACHE_STORAGE_KEY),
+          ]);
+        }
         return { ok: false, code: result.code, message: result.message } as ExtensionResponseMap[T['type']];
       }
       await writeCachedCatalog(toCachedCatalogEntries(result.data));

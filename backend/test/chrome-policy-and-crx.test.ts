@@ -61,10 +61,10 @@ async function seedUserAndSession(opts: {
 
   await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO users (id, email, name, avatar_url, role, created_at, last_login_at)
-       VALUES (?, ?, ?, NULL, ?, ?, ?)
+      `INSERT INTO users (id, email, name, avatar_url, role, approval_status, approved_by, approved_at, created_at, last_login_at)
+       VALUES (?, ?, ?, NULL, ?, 'approved', 'system:test', ?, ?, ?)
        ON CONFLICT(email) DO NOTHING`,
-    ).bind(crypto.randomUUID(), opts.email, 'Admin', opts.role, now, now),
+    ).bind(crypto.randomUUID(), opts.email, 'Admin', opts.role, now, now, now),
     env.DB.prepare(
       `INSERT INTO sessions (token_hash, id, email, client, created_at, last_seen_at, expires_at, auth_time, user_agent, ip)
        VALUES (?, ?, ?, 'web', ?, ?, ?, ?, 'vitest', '127.0.0.1')`,

@@ -1,4 +1,4 @@
-import type { Role, ToolSecretsResponse } from '@extmanager/shared';
+import type { ApprovalStatus, Role, ToolSecretsResponse } from '@extmanager/shared';
 import { Hono } from 'hono';
 import { type AppEnv, nowEpochSeconds, TOOL_TOKEN_MAX_USES } from '../env';
 import { getClientIp, writeAudit } from '../lib/audit';
@@ -59,9 +59,10 @@ toolSecretsRoutes.get('/', async (c) => {
     throw new AppError(401, 'UNAUTHENTICATED', 'Tool token is invalid or expired');
   }
 
-  // Re-verify live user existence, active item state, and current authorization.
+  // Re-verify live user existence, approval status, active item state, and current authorization.
   const accessCheck = await c.env.DB.prepare(
     `SELECT u.role,
+            u.approval_status,
             ci.is_active,
             ci.is_public_to_team,
             EXISTS(SELECT 1 FROM item_access ia WHERE ia.item_id = ci.id AND ia.email = u.email) AS has_grant
@@ -70,10 +71,17 @@ toolSecretsRoutes.get('/', async (c) => {
      WHERE u.email = ?`,
   )
     .bind(tokenRow.item_id, tokenRow.email)
-    .first<{ role: Role; is_active: number; is_public_to_team: number; has_grant: number }>();
+    .first<{
+      role: Role;
+      approval_status: ApprovalStatus;
+      is_active: number;
+      is_public_to_team: number;
+      has_grant: number;
+    }>();
 
   if (
     !accessCheck ||
+    accessCheck.approval_status !== 'approved' ||
     accessCheck.is_active !== 1 ||
     (accessCheck.role !== 'admin' && accessCheck.is_public_to_team !== 1 && accessCheck.has_grant !== 1)
   ) {

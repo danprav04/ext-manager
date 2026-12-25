@@ -12,6 +12,7 @@ import { ConfirmDialog, ModalDialog } from '../components/Dialog';
 import { ExtensionIcon, UserAvatar } from '../components/ExtensionIcon';
 import {
   AlertTriangleIcon,
+  CheckIcon,
   ClockIcon,
   PlusIcon,
   RefreshIcon,
@@ -24,6 +25,7 @@ import { formatIsoUtc, formatTimestamp } from '../utils';
 
 interface AccessControlTabProps {
   currentUserEmail: string;
+  onPendingCountChange?: (count: number) => void;
   onSelfModified: () => void;
 }
 
@@ -292,10 +294,12 @@ interface UserAccessDialogProps {
   user: UserSummary | null;
   items: CatalogItem[];
   pendingCells: Set<string>;
-  isUnsaved: boolean;
+  approvalBusy: boolean;
   isCurrentUser: boolean;
   onClose: () => void;
   onToggleGrant: (email: string, item: CatalogItem, grant: boolean) => Promise<string | null>;
+  onApprove: (user: UserSummary) => void;
+  onRequestRevokeApproval: (user: UserSummary) => void;
   onOpenSessions: (user: UserSummary) => void;
   onRequestRoleChange: (user: UserSummary, nextRole: Role) => void;
   onRequestDelete: (user: UserSummary) => void;
@@ -305,10 +309,12 @@ function UserAccessDialog({
   user,
   items,
   pendingCells,
-  isUnsaved,
+  approvalBusy,
   isCurrentUser,
   onClose,
   onToggleGrant,
+  onApprove,
+  onRequestRevokeApproval,
   onOpenSessions,
   onRequestRoleChange,
   onRequestDelete,
@@ -357,12 +363,38 @@ function UserAccessDialog({
                   <span className={`badge ${user.role === 'admin' ? 'badge-brand' : ''}`}>
                     {user.role === 'admin' ? 'Admin' : 'User'}
                   </span>
+                  {user.approval_status === 'pending' ? (
+                    <span className="badge badge-warning">Pending approval</span>
+                  ) : (
+                    user.role !== 'admin' && <span className="badge badge-success">Approved</span>
+                  )}
                   {!user.has_logged_in && <span className="badge badge-warning">Never signed in</span>}
-                  {isUnsaved && <span className="badge">Unsaved</span>}
                   {isCurrentUser && <span className="badge badge-info">You</span>}
                 </div>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
+                {user.approval_status === 'pending' ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={approvalBusy}
+                    onClick={() => onApprove(user)}
+                  >
+                    <CheckIcon className="w-3.5 h-3.5" />
+                    <span>{approvalBusy ? 'Approving…' : 'Approve'}</span>
+                  </button>
+                ) : (
+                  user.role !== 'admin' && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={approvalBusy}
+                      onClick={() => onRequestRevokeApproval(user)}
+                    >
+                      Revoke approval
+                    </button>
+                  )
+                )}
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
@@ -388,9 +420,25 @@ function UserAccessDialog({
               </div>
             </div>
 
-            {user.last_login_at !== null && (
+            {user.approval_status === 'pending' && (
+              <div className="alert alert-warning" role="status">
+                <AlertTriangleIcon className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  This account is waiting for approval. They cannot view the catalog, download the companion app, or use any item grants until approved.
+                </span>
+              </div>
+            )}
+
+            {(user.last_login_at !== null || user.approved_at !== null) && (
               <p className="m-0 text-xs text-[var(--text-muted)]">
-                Last signed in: {formatTimestamp(user.last_login_at)}
+                {user.last_login_at !== null && <>Last signed in: {formatTimestamp(user.last_login_at)}</>}
+                {user.last_login_at !== null && user.approved_at !== null && ' · '}
+                {user.approved_at !== null && (
+                  <>
+                    Approved: {formatTimestamp(user.approved_at)}
+                    {user.approved_by ? ` by ${user.approved_by}` : ''}
+                  </>
+                )}
               </p>
             )}
 
@@ -488,18 +536,22 @@ function UserAccessDialog({
   );
 }
 
-export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessControlTabProps) {
+export function AccessControlTab({
+  currentUserEmail,
+  onPendingCountChange,
+  onSelfModified,
+}: AccessControlTabProps) {
   const toast = useToast();
   const [users, setUsers] = useState<UserSummary[]>([]);
   const [items, setItems] = useState<CatalogItem[]>([]);
-  const [pendingEmails, setPendingEmails] = useState<Set<string>>(new Set());
   const [pendingCells, setPendingCells] = useState<Set<string>>(new Set());
+  const [approvingEmails, setApprovingEmails] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [viewMode, setViewMode] = useState<'matrix' | 'users'>('matrix');
   const [search, setSearch] = useState('');
-  const [accountFilter, setAccountFilter] = useState<'all' | 'admin' | 'never'>('all');
+  const [accountFilter, setAccountFilter] = useState<'all' | 'pending' | 'approved' | 'admin' | 'never'>('all');
 
   const [addEmail, setAddEmail] = useState('');
   const [addInitialItemId, setAddInitialItemId] = useState('');
@@ -511,6 +563,10 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
   const [roleDialog, setRoleDialog] = useState<PendingRoleChange | null>(null);
   const [roleBusy, setRoleBusy] = useState(false);
   const [roleError, setRoleError] = useState<string | null>(null);
+
+  const [revokeApprovalDialog, setRevokeApprovalDialog] = useState<UserSummary | null>(null);
+  const [revokeApprovalBusy, setRevokeApprovalBusy] = useState(false);
+  const [revokeApprovalError, setRevokeApprovalError] = useState<string | null>(null);
 
   const [deleteDialog, setDeleteDialog] = useState<UserSummary | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -524,13 +580,7 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
         api.listUsers(signal),
         api.listItems(signal),
       ]);
-      setUsers((prevLocal) => {
-        const serverEmails = new Set(userList.map((u) => normalizeEmail(u.email)));
-        const stillLocal = prevLocal.filter(
-          (u) => !serverEmails.has(normalizeEmail(u.email)) && pendingEmails.has(normalizeEmail(u.email)),
-        );
-        return [...stillLocal, ...userList];
-      });
+      setUsers(userList);
       setItems(itemList);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -538,28 +588,28 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
     } finally {
       setLoading(false);
     }
-  }, [pendingEmails]);
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
-    setLoadError(null);
-    Promise.all([api.listUsers(controller.signal), api.listItems(controller.signal)])
-      .then(([userList, itemList]) => {
-        setUsers(userList);
-        setItems(itemList);
-      })
-      .catch((err) => {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        setLoadError(formatApiError(err));
-      })
-      .finally(() => setLoading(false));
+    void load(controller.signal);
     return () => controller.abort();
-  }, []);
+  }, [load]);
+
+  const pendingUsers = useMemo(
+    () => users.filter((u) => u.approval_status === 'pending'),
+    [users],
+  );
+
+  useEffect(() => {
+    onPendingCountChange?.(pendingUsers.length);
+  }, [pendingUsers.length, onPendingCountChange]);
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
     return users.filter((u) => {
+      if (accountFilter === 'pending' && u.approval_status !== 'pending') return false;
+      if (accountFilter === 'approved' && u.approval_status !== 'approved') return false;
       if (accountFilter === 'admin' && u.role !== 'admin') return false;
       if (accountFilter === 'never' && u.has_logged_in) return false;
       if (!q) return true;
@@ -610,12 +660,6 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
     try {
       if (grant) {
         await api.grantAccess(email, [item.id]);
-        setPendingEmails((prev) => {
-          if (!prev.has(email)) return prev;
-          const next = new Set(prev);
-          next.delete(email);
-          return next;
-        });
         toast.success(`Granted ${item.name} to ${email}.`);
       } else {
         await api.revokeAccess(email, [item.id]);
@@ -638,6 +682,68 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
     }
   };
 
+  const handleApproveUser = async (rawEmail: string): Promise<boolean> => {
+    const email = normalizeEmail(rawEmail);
+    if (approvingEmails.has(email)) return false;
+    setApprovingEmails((prev) => new Set(prev).add(email));
+    try {
+      const updated = await api.setUserApproval(email, 'approved');
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.email === email
+            ? {
+                ...u,
+                approval_status: updated.approval_status,
+                approved_by: updated.approved_by,
+                approved_at: updated.approved_at,
+                role: updated.role,
+              }
+            : u,
+        ),
+      );
+      toast.success(`Approved ${email}. They can now access the portal.`);
+      return true;
+    } catch (err) {
+      toast.error(`Failed to approve ${email}: ${formatApiError(err)}`);
+      return false;
+    } finally {
+      setApprovingEmails((prev) => {
+        const next = new Set(prev);
+        next.delete(email);
+        return next;
+      });
+    }
+  };
+
+  const confirmRevokeApproval = async () => {
+    if (!revokeApprovalDialog) return;
+    const target = revokeApprovalDialog;
+    setRevokeApprovalBusy(true);
+    setRevokeApprovalError(null);
+    try {
+      const updated = await api.setUserApproval(target.email, 'pending');
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.email === target.email
+            ? {
+                ...u,
+                approval_status: updated.approval_status,
+                approved_by: updated.approved_by,
+                approved_at: updated.approved_at,
+                active_session_count: 0,
+              }
+            : u,
+        ),
+      );
+      setRevokeApprovalDialog(null);
+      toast.success(`Revoked approval for ${target.email} and invalidated their active sessions.`);
+    } catch (err) {
+      setRevokeApprovalError(formatApiError(err));
+    } finally {
+      setRevokeApprovalBusy(false);
+    }
+  };
+
   const handleAddAccount = async (e: FormEvent) => {
     e.preventDefault();
     setAddError(null);
@@ -649,66 +755,80 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
 
     const existing = users.find((u) => normalizeEmail(u.email) === email);
     if (existing) {
-      if (addInitialItemId) {
-        const item = items.find((it) => it.id === addInitialItemId);
-        if (item && !existing.granted_item_ids.includes(item.id)) {
-          await handleToggleGrant(email, item, true);
-          setAddEmail('');
-          setAddInitialItemId('');
+      if (existing.approval_status === 'pending') {
+        const approvedOk = await handleApproveUser(email);
+        if (!approvedOk) {
           return;
         }
       }
-      setSearch(email);
-      toast.info(`${email} is already in the list.`);
-      setAddEmail('');
-      return;
-    }
-
-    if (addInitialItemId) {
-      const item = items.find((it) => it.id === addInitialItemId);
-      setAdding(true);
-      try {
-        await api.grantAccess(email, [addInitialItemId]);
-        setUsers((prev) => [
-          {
-            email,
-            name: null,
-            avatar_url: null,
-            role: 'user',
-            has_logged_in: false,
-            last_login_at: null,
-            active_session_count: 0,
-            granted_item_ids: [addInitialItemId],
-          },
-          ...prev,
-        ]);
-        setAddEmail('');
-        setAddInitialItemId('');
-        toast.success(`Provisioned ${email} with access to ${item?.name ?? addInitialItemId}.`);
-      } catch (err) {
-        setAddError(formatApiError(err));
-      } finally {
-        setAdding(false);
+      if (addInitialItemId) {
+        const item = items.find((it) => it.id === addInitialItemId);
+        if (item && !existing.granted_item_ids.includes(item.id)) {
+          const grantErr = await handleToggleGrant(email, item, true);
+          if (grantErr) return;
+        }
       }
+      if (existing.approval_status === 'approved' && !addInitialItemId) {
+        setSearch(email);
+        toast.info(`${email} is already approved.`);
+      }
+      setAddEmail('');
+      setAddInitialItemId('');
       return;
     }
 
-    setUsers((prev) => [
-      {
-        email,
-        name: null,
-        avatar_url: null,
-        role: 'user',
-        has_logged_in: false,
-        last_login_at: null,
-        active_session_count: 0,
-        granted_item_ids: [],
-      },
-      ...prev,
-    ]);
-    setPendingEmails((prev) => new Set(prev).add(email));
-    setAddEmail('');
-    toast.info(`Added ${email}. Toggle an item or set role to save it to the server.`);
+    setAdding(true);
+    try {
+      const approvedUser = await api.setUserApproval(email, 'approved');
+      // Immediately reflect server-approved account in state before optional item grant.
+      setUsers((prev) => [
+        {
+          email: approvedUser.email,
+          name: approvedUser.name,
+          avatar_url: approvedUser.avatar_url,
+          role: approvedUser.role,
+          approval_status: approvedUser.approval_status,
+          approved_by: approvedUser.approved_by,
+          approved_at: approvedUser.approved_at,
+          has_logged_in: approvedUser.last_login_at !== null,
+          last_login_at: approvedUser.last_login_at,
+          active_session_count: 0,
+          granted_item_ids: [],
+        },
+        ...prev.filter((u) => u.email !== approvedUser.email),
+      ]);
+
+      let grantedItemName: string | null = null;
+      if (addInitialItemId) {
+        try {
+          await api.grantAccess(email, [addInitialItemId]);
+          grantedItemName = items.find((it) => it.id === addInitialItemId)?.name ?? addInitialItemId;
+          setUsers((prev) =>
+            prev.map((u) =>
+              u.email === approvedUser.email
+                ? { ...u, granted_item_ids: Array.from(new Set([...u.granted_item_ids, addInitialItemId])) }
+                : u,
+            ),
+          );
+        } catch (grantErr) {
+          const msg = formatApiError(grantErr);
+          toast.info(`Pre-approved ${email}, but failed to grant initial item: ${msg}`);
+          setAddError(`Account was pre-approved, but initial item grant failed: ${msg}`);
+          return;
+        }
+      }
+      setAddEmail('');
+      setAddInitialItemId('');
+      toast.success(
+        grantedItemName
+          ? `Pre-approved ${email} with access to ${grantedItemName}.`
+          : `Pre-approved ${email}. They can sign in without waiting for approval.`,
+      );
+    } catch (err) {
+      setAddError(formatApiError(err));
+    } finally {
+      setAdding(false);
+    }
   };
 
   const confirmRoleChange = async () => {
@@ -724,18 +844,16 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
             ? {
                 ...u,
                 role: updated.role,
+                approval_status: updated.approval_status,
+                approved_by: updated.approved_by,
+                approved_at: updated.approved_at,
                 name: updated.name ?? u.name,
                 avatar_url: updated.avatar_url ?? u.avatar_url,
+                ...(nextRole === 'user' ? { active_session_count: 0 } : {}),
               }
             : u,
         ),
       );
-      setPendingEmails((prev) => {
-        if (!prev.has(user.email)) return prev;
-        const next = new Set(prev);
-        next.delete(user.email);
-        return next;
-      });
       setRoleDialog(null);
       if (user.email === currentUserEmail && nextRole !== 'admin') {
         onSelfModified();
@@ -752,18 +870,6 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
   const confirmDeleteUser = async () => {
     if (!deleteDialog) return;
     const target = deleteDialog;
-    if (pendingEmails.has(target.email) && target.granted_item_ids.length === 0) {
-      setUsers((prev) => prev.filter((u) => u.email !== target.email));
-      setPendingEmails((prev) => {
-        const next = new Set(prev);
-        next.delete(target.email);
-        return next;
-      });
-      setDeleteDialog(null);
-      if (drawerEmail === target.email) setDrawerEmail(null);
-      toast.success(`Removed unsaved account ${target.email}.`);
-      return;
-    }
 
     setDeleteBusy(true);
     setDeleteError(null);
@@ -803,11 +909,84 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
         </button>
       </div>
 
+      {pendingUsers.length > 0 && (
+        <section
+          aria-labelledby="pending-approvals-heading"
+          className="panel p-4 flex flex-col gap-3 border-[var(--warning-border)] bg-[var(--warning-soft)]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-lg bg-[var(--bg-surface)] text-[var(--warning)] border border-[var(--warning-border)] flex items-center justify-center shrink-0">
+                <ClockIcon className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <h3 id="pending-approvals-heading" className="m-0 text-sm font-semibold text-[var(--text-primary)]">
+                  Pending approval ({pendingUsers.length})
+                </h3>
+                <p className="m-0 text-xs text-[var(--text-secondary)]">
+                  These Google accounts are held on the waiting screen with zero access to the catalog or companion app until approved.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col divide-y divide-[var(--border)] border border-[var(--border)] rounded-lg overflow-hidden bg-[var(--bg-surface)]">
+            {pendingUsers.map((user) => {
+              const busy = approvingEmails.has(user.email);
+              return (
+                <div
+                  key={user.email}
+                  className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <UserAvatar name={user.name} email={user.email} avatarUrl={user.avatar_url} size="sm" />
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-[var(--text-primary)] truncate" title={user.email}>
+                        {user.email}
+                      </div>
+                      <div className="text-xs text-[var(--text-muted)] truncate">
+                        {user.name ? `${user.name} · ` : ''}
+                        {user.last_login_at !== null
+                          ? `Signed in ${formatTimestamp(user.last_login_at)}`
+                          : 'Never signed in'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto">
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={busy}
+                      onClick={() => void handleApproveUser(user.email)}
+                    >
+                      <CheckIcon className="w-3.5 h-3.5" />
+                      <span>{busy ? 'Approving…' : 'Approve'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger-outline btn-sm"
+                      disabled={busy}
+                      onClick={() => {
+                        setDeleteError(null);
+                        setDeleteDialog(user);
+                      }}
+                    >
+                      <TrashIcon className="w-3.5 h-3.5" />
+                      <span>Deny &amp; delete</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       <form onSubmit={handleAddAccount} noValidate className="panel p-4 flex flex-col gap-3">
         <div className="flex flex-col lg:flex-row gap-3 lg:items-end">
           <div className="flex-1 min-w-0">
             <label htmlFor="add-account-email" className="field-label block mb-1">
-              Add account (pre-login provisioning)
+              Pre-approve account (before first Google sign-in)
             </label>
             <input
               id="add-account-email"
@@ -837,7 +1016,7 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
               onChange={(e) => setAddInitialItemId(e.target.value)}
               disabled={adding || items.length === 0}
             >
-              <option value="">None — assign in matrix</option>
+              <option value="">None — approve only</option>
               {items.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.name} ({item.type === 'chrome_extension' ? 'ext' : 'app'})
@@ -847,7 +1026,7 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
           </div>
           <button type="submit" className="btn btn-primary" disabled={adding}>
             <PlusIcon className="w-4 h-4" />
-            <span>{adding ? 'Adding…' : 'Add account'}</span>
+            <span>{adding ? 'Approving…' : 'Pre-approve'}</span>
           </button>
         </div>
         {addError ? (
@@ -856,7 +1035,7 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
           </p>
         ) : (
           <p id="add-account-hint" className="field-hint">
-            Emails are normalized to lowercase. Accounts added without an initial item remain unsaved until granted an item or assigned a role.
+            Emails are normalized to lowercase. Pre-approving requires recent Google re-authentication and lets the user sign in immediately without waiting.
           </p>
         )}
       </form>
@@ -878,11 +1057,15 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
             </div>
             <select
               aria-label="Filter accounts"
-              className="select sm:w-48"
+              className="select sm:w-52"
               value={accountFilter}
-              onChange={(e) => setAccountFilter(e.target.value as 'all' | 'admin' | 'never')}
+              onChange={(e) =>
+                setAccountFilter(e.target.value as 'all' | 'pending' | 'approved' | 'admin' | 'never')
+              }
             >
               <option value="all">All accounts ({users.length})</option>
+              <option value="pending">Pending approval ({pendingUsers.length})</option>
+              <option value="approved">Approved only</option>
               <option value="admin">Admins only</option>
               <option value="never">Never signed in</option>
             </select>
@@ -964,7 +1147,7 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
             <tbody>
               {filteredUsers.map((user) => {
                 const isSelf = user.email === currentUserEmail;
-                const isUnsaved = pendingEmails.has(user.email);
+                const approveBusy = approvingEmails.has(user.email);
                 return (
                   <tr key={user.email}>
                     <th scope="row">
@@ -978,9 +1161,13 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
                             {user.name && <div className="text-xs text-[var(--text-muted)] truncate">{user.name}</div>}
                             <div className="flex flex-wrap items-center gap-1 mt-1">
                               <span className={`badge text-[10px] ${user.role === 'admin' ? 'badge-brand' : ''}`}>{user.role}</span>
+                              {user.approval_status === 'pending' ? (
+                                <span className="badge badge-warning text-[10px]">pending approval</span>
+                              ) : (
+                                user.role !== 'admin' && <span className="badge badge-success text-[10px]">approved</span>
+                              )}
                               {!user.has_logged_in && <span className="badge badge-warning text-[10px]">never signed in</span>}
                               {isSelf && <span className="badge badge-info text-[10px]">you</span>}
-                              {isUnsaved && <span className="badge text-[10px]">unsaved</span>}
                               <button
                                 type="button"
                                 className="badge text-[10px] cursor-pointer hover:underline bg-[var(--bg-subtle)]"
@@ -994,6 +1181,29 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
                           </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-1">
+                          {user.approval_status === 'pending' ? (
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm text-xs px-2 py-0.5"
+                              disabled={approveBusy}
+                              onClick={() => void handleApproveUser(user.email)}
+                            >
+                              {approveBusy ? 'Approving…' : 'Approve'}
+                            </button>
+                          ) : (
+                            user.role !== 'admin' && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm text-xs px-2 py-0.5"
+                                onClick={() => {
+                                  setRevokeApprovalError(null);
+                                  setRevokeApprovalDialog(user);
+                                }}
+                              >
+                                Unapprove
+                              </button>
+                            )
+                          )}
                           <button type="button" className="btn btn-secondary btn-sm text-xs px-2 py-0.5" onClick={() => setDrawerEmail(user.email)}>
                             Manage
                           </button>
@@ -1010,6 +1220,7 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
                           <button
                             type="button"
                             className="btn btn-ghost btn-sm text-xs px-2 py-0.5 text-[var(--danger)]"
+                            disabled={approveBusy}
                             onClick={() => {
                               setDeleteError(null);
                               setDeleteDialog(user);
@@ -1070,7 +1281,7 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {filteredUsers.map((user) => {
             const isSelf = user.email === currentUserEmail;
-            const isUnsaved = pendingEmails.has(user.email);
+            const approveBusy = approvingEmails.has(user.email);
             return (
               <article key={user.email} className="panel p-4 flex flex-col gap-3">
                 <div className="flex items-start gap-3">
@@ -1084,9 +1295,13 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
                     </p>
                     <div className="flex flex-wrap items-center gap-1.5 mt-2">
                       <span className={`badge ${user.role === 'admin' ? 'badge-brand' : ''}`}>{user.role}</span>
+                      {user.approval_status === 'pending' ? (
+                        <span className="badge badge-warning">pending approval</span>
+                      ) : (
+                        user.role !== 'admin' && <span className="badge badge-success">approved</span>
+                      )}
                       {!user.has_logged_in && <span className="badge badge-warning">never signed in</span>}
                       {isSelf && <span className="badge badge-info">you</span>}
-                      {isUnsaved && <span className="badge">unsaved</span>}
                     </div>
                   </div>
                 </div>
@@ -1098,9 +1313,38 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
                   <span>{user.active_session_count} active sessions</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border)] mt-auto">
-                  <button type="button" className="btn btn-primary btn-sm" onClick={() => setDrawerEmail(user.email)}>
-                    Access
-                  </button>
+                  {user.approval_status === 'pending' ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={approveBusy}
+                      onClick={() => void handleApproveUser(user.email)}
+                    >
+                      <CheckIcon className="w-3.5 h-3.5" />
+                      <span>{approveBusy ? 'Approving…' : 'Approve'}</span>
+                    </button>
+                  ) : (
+                    <button type="button" className="btn btn-primary btn-sm" onClick={() => setDrawerEmail(user.email)}>
+                      Access
+                    </button>
+                  )}
+                  {user.approval_status === 'pending' && (
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => setDrawerEmail(user.email)}>
+                      Access
+                    </button>
+                  )}
+                  {user.approval_status === 'approved' && user.role !== 'admin' && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        setRevokeApprovalError(null);
+                        setRevokeApprovalDialog(user);
+                      }}
+                    >
+                      Unapprove
+                    </button>
+                  )}
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSessionsEmail(user.email)}>
                     <ClockIcon className="w-3.5 h-3.5" />
                     <span>Sessions</span>
@@ -1137,10 +1381,15 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
         user={drawerUser}
         items={items}
         pendingCells={pendingCells}
-        isUnsaved={drawerUser ? pendingEmails.has(drawerUser.email) : false}
+        approvalBusy={drawerUser ? approvingEmails.has(drawerUser.email) : false}
         isCurrentUser={drawerUser?.email === currentUserEmail}
         onClose={() => setDrawerEmail(null)}
         onToggleGrant={handleToggleGrant}
+        onApprove={(u) => void handleApproveUser(u.email)}
+        onRequestRevokeApproval={(u) => {
+          setRevokeApprovalError(null);
+          setRevokeApprovalDialog(u);
+        }}
         onOpenSessions={(u) => setSessionsEmail(u.email)}
         onRequestRoleChange={(user, nextRole) => {
           setRoleError(null);
@@ -1158,6 +1407,35 @@ export function AccessControlTab({ currentUserEmail, onSelfModified }: AccessCon
         onSessionsChanged={handleSessionsChanged}
         onSelfModified={onSelfModified}
       />
+
+      <ConfirmDialog
+        open={revokeApprovalDialog !== null}
+        onClose={() => {
+          setRevokeApprovalDialog(null);
+          setRevokeApprovalError(null);
+        }}
+        onConfirm={() => void confirmRevokeApproval()}
+        title="Revoke account approval"
+        confirmLabel="Revoke approval"
+        danger
+        busy={revokeApprovalBusy}
+        error={revokeApprovalError}
+      >
+        {revokeApprovalDialog && (
+          <div className="flex flex-col gap-3 text-sm text-[var(--text-secondary)]">
+            <p className="m-0">
+              Move <strong className="text-[var(--text-primary)]">{revokeApprovalDialog.email}</strong> back to{' '}
+              <strong>pending approval</strong>?
+            </p>
+            <div className="alert alert-danger">
+              <AlertTriangleIcon className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                This takes effect immediately, invalidates all active web/extension sessions and tool tokens, and blocks access to the catalog and companion app until re-approved.
+              </span>
+            </div>
+          </div>
+        )}
+      </ConfirmDialog>
 
       <ConfirmDialog
         open={roleDialog !== null}

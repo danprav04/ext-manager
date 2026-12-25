@@ -20,6 +20,7 @@ import type {
   UserSummary,
 } from '@extmanager/shared';
 import { env, exports } from 'cloudflare:workers';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   EXTENSION_SESSION_TTL_SECONDS,
@@ -67,6 +68,7 @@ async function resetDb(): Promise<void> {
 async function seedUserAndSession(opts: {
   email: string;
   role: 'admin' | 'user';
+  approvalStatus?: 'pending' | 'approved';
   client?: 'web' | 'extension';
   rawToken: string;
   authTime?: number;
@@ -74,6 +76,9 @@ async function seedUserAndSession(opts: {
 }): Promise<string> {
   const now = nowEpochSeconds();
   const client = opts.client ?? 'web';
+  const approvalStatus = opts.approvalStatus ?? 'approved';
+  const approvedBy = approvalStatus === 'approved' ? 'system:test' : null;
+  const approvedAt = approvalStatus === 'approved' ? now : null;
   const ttl = client === 'web' ? WEB_SESSION_TTL_SECONDS : EXTENSION_SESSION_TTL_SECONDS;
   const tokenHash = await hmacSha256Hex(env.JWT_SECRET, opts.rawToken);
   const sessionId = opts.sessionId ?? crypto.randomUUID();
@@ -81,10 +86,20 @@ async function seedUserAndSession(opts: {
 
   await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO users (id, email, name, avatar_url, role, created_at, last_login_at)
-       VALUES (?, ?, ?, NULL, ?, ?, ?)
+      `INSERT INTO users (id, email, name, avatar_url, role, approval_status, approved_by, approved_at, created_at, last_login_at)
+       VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(email) DO NOTHING`,
-    ).bind(crypto.randomUUID(), opts.email, opts.email.split('@')[0] ?? null, opts.role, now, now),
+    ).bind(
+      crypto.randomUUID(),
+      opts.email,
+      opts.email.split('@')[0] ?? null,
+      opts.role,
+      approvalStatus,
+      approvedBy,
+      approvedAt,
+      now,
+      now,
+    ),
     env.DB.prepare(
       `INSERT INTO sessions (token_hash, id, email, client, created_at, last_seen_at, expires_at, auth_time, user_agent, ip)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'vitest', '127.0.0.1')`,
@@ -729,6 +744,9 @@ describe('Phase 2 backend routes', () => {
       name: null,
       avatar_url: null,
       role: 'user',
+      approval_status: 'pending',
+      approved_by: null,
+      approved_at: null,
       has_logged_in: false,
       last_login_at: null,
       active_session_count: 0,
@@ -1093,6 +1111,503 @@ describe('Phase 2 backend routes', () => {
     } finally {
       fetchSpy.mockRestore();
       globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('enforces admin approval gate across all user/companion/ticket/secret endpoints, step-up approval, revocation, and OAuth state CSRF', async () => {
+    const now = nowEpochSeconds();
+    await seedUserAndSession({ email: 'admin@example.com', role: 'admin', rawToken: 'adm-fresh' });
+    await seedUserAndSession({
+      email: 'admin@example.com',
+      role: 'admin',
+      rawToken: 'adm-stale',
+      authTime: now - 700,
+    });
+
+    // Seed a team-public extension, utility app + artifact, tool-readable secret, and companion release.
+    expect(
+      (
+        await workerFetch('/api/admin/items', {
+          method: 'POST',
+          headers: cookieHeaders('adm-fresh'),
+          body: JSON.stringify({
+            id: EXT_ID_1,
+            type: 'chrome_extension',
+            name: 'Team Ext',
+            update_xml_url: UPDATE_URL,
+            is_public_to_team: true,
+          }),
+        })
+      ).status,
+    ).toBe(201);
+    expect(
+      (
+        await workerFetch('/api/admin/items', {
+          method: 'POST',
+          headers: cookieHeaders('adm-fresh'),
+          body: JSON.stringify({
+            id: APP_ID_1,
+            type: 'utility_app',
+            name: 'Team App',
+            is_public_to_team: true,
+            artifacts: [
+              {
+                platform: 'win-x64',
+                strategy: 'single_binary',
+                version: '1.0.0',
+                url: ARTIFACT_URL,
+                sha256: VALID_SHA,
+                filename: 'tool.exe',
+              },
+            ],
+          }),
+        })
+      ).status,
+    ).toBe(201);
+    expect(
+      (
+        await workerFetch('/api/admin/secrets', {
+          method: 'POST',
+          headers: cookieHeaders('adm-fresh'),
+          body: JSON.stringify({
+            name: 'APP_KEY',
+            scope: APP_ID_1,
+            value: 'secret-val',
+            tool_readable: true,
+          }),
+        })
+      ).status,
+    ).toBe(201);
+    expect(
+      (
+        await workerFetch('/api/admin/companion-releases/win-x64', {
+          method: 'PUT',
+          headers: cookieHeaders('adm-fresh'),
+          body: JSON.stringify({
+            version: '2.4.0',
+            url: COMPANION_URL,
+            sha256: VALID_SHA,
+            size_bytes: 12345,
+          }),
+        })
+      ).status,
+    ).toBe(200);
+
+    // 1. Verify schema default is 'pending' when inserting a brand-new non-admin user without approval_status.
+    await env.DB.prepare(
+      `INSERT INTO users (id, email, name, avatar_url, role, created_at, last_login_at)
+       VALUES (?, 'newbie@example.com', 'Newbie', NULL, 'user', ?, ?)`,
+    )
+      .bind(crypto.randomUUID(), now, now)
+      .run();
+    const pendingWebHash = await hmacSha256Hex(env.JWT_SECRET, 'pending-web');
+    const pendingExtHash = await hmacSha256Hex(env.JWT_SECRET, 'pending-ext');
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO sessions (token_hash, id, email, client, created_at, last_seen_at, expires_at, auth_time, user_agent, ip)
+         VALUES (?, ?, 'newbie@example.com', 'web', ?, ?, ?, ?, 'vitest', '127.0.0.1')`,
+      ).bind(pendingWebHash, crypto.randomUUID(), now, now, now + WEB_SESSION_TTL_SECONDS, now),
+      env.DB.prepare(
+        `INSERT INTO sessions (token_hash, id, email, client, created_at, last_seen_at, expires_at, auth_time, user_agent, ip)
+         VALUES (?, ?, 'newbie@example.com', 'extension', ?, ?, ?, ?, 'vitest', '127.0.0.1')`,
+      ).bind(pendingExtHash, crypto.randomUUID(), now, now, now + WEB_SESSION_TTL_SECONDS, now),
+    ]);
+
+    // Even if an admin explicitly granted an item to the pending user, they remain blocked until approved.
+    expect(
+      (
+        await workerFetch('/api/admin/access/grant', {
+          method: 'POST',
+          headers: cookieHeaders('adm-fresh'),
+          body: JSON.stringify({ email: 'newbie@example.com', item_ids: [APP_ID_1] }),
+        })
+      ).status,
+    ).toBe(200);
+
+    // 2. /api/me returns pending status with config completely redacted.
+    const pendingMeRes = await workerFetch('/api/me', {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=pending-web` },
+    });
+    expect(pendingMeRes.status).toBe(200);
+    const pendingMe = (await pendingMeRes.json()) as MeResponse;
+    expect(pendingMe.user.approval_status).toBe('pending');
+    expect(pendingMe.user.approved_by).toBeNull();
+    expect(pendingMe.config).toEqual({
+      r2_public_host: null,
+      allowed_github_owners: [],
+      manager_extension_id: null,
+    });
+
+    // 3. Every catalog, companion, ticket, tool-token, and admin endpoint rejects pending users with 403 ACCOUNT_PENDING.
+    const pendingChecks: Array<[string, RequestInit]> = [
+      ['/api/items', { headers: { Cookie: `${SESSION_COOKIE_NAME}=pending-web` } }],
+      ['/api/items', { headers: { Authorization: 'Bearer pending-ext' } }],
+      [
+        `/api/items/${APP_ID_1}/install-ticket`,
+        {
+          method: 'POST',
+          headers: { Authorization: 'Bearer pending-ext', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ platform: 'win-x64', op: 'install' }),
+        },
+      ],
+      [
+        `/api/items/${APP_ID_1}/tool-token`,
+        {
+          method: 'POST',
+          headers: { Authorization: 'Bearer pending-ext', 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        },
+      ],
+      [
+        `/api/items/${EXT_ID_1}/manual-package`,
+        { headers: { Cookie: `${SESSION_COOKIE_NAME}=pending-web` } },
+      ],
+      [
+        '/api/companion/latest?platform=win-x64',
+        { headers: { Cookie: `${SESSION_COOKIE_NAME}=pending-web` } },
+      ],
+      [
+        '/api/companion/latest?platform=win-x64',
+        { headers: { Authorization: 'Bearer pending-ext' } },
+      ],
+      [
+        '/api/companion/update-ticket',
+        {
+          method: 'POST',
+          headers: { Authorization: 'Bearer pending-ext', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ platform: 'win-x64' }),
+        },
+      ],
+      ['/api/admin/users', { headers: { Cookie: `${SESSION_COOKIE_NAME}=pending-web` } }],
+      [
+        '/api/admin/users/newbie%40example.com/approval',
+        {
+          method: 'PATCH',
+          headers: cookieHeaders('pending-web'),
+          body: JSON.stringify({ approval_status: 'approved' }),
+        },
+      ],
+    ];
+    for (const [path, init] of pendingChecks) {
+      const res = await workerFetch(path, init);
+      expect(res.status, `${path} should be 403 for pending user`).toBe(403);
+      const body = (await res.json()) as { error: { code: string } };
+      expect(body.error.code, `${path} should return ACCOUNT_PENDING`).toBe('ACCOUNT_PENDING');
+    }
+
+    // 4. Stale admin cannot approve (403 REAUTH_REQUIRED).
+    const staleApprove = await workerFetch('/api/admin/users/newbie%40example.com/approval', {
+      method: 'PATCH',
+      headers: cookieHeaders('adm-stale'),
+      body: JSON.stringify({ approval_status: 'approved' }),
+    });
+    expect(staleApprove.status).toBe(403);
+    expect(((await staleApprove.json()) as { error: { code: string } }).error.code).toBe(
+      'REAUTH_REQUIRED',
+    );
+
+    // 5. Fresh admin approves newbie@example.com -> unlocks catalog, companion (with updated_by redacted), and tool secrets.
+    const approveRes = await workerFetch('/api/admin/users/newbie%40example.com/approval', {
+      method: 'PATCH',
+      headers: cookieHeaders('adm-fresh'),
+      body: JSON.stringify({ approval_status: 'approved' }),
+    });
+    expect(approveRes.status).toBe(200);
+    const approvedUser = (await approveRes.json()) as User;
+    expect(approvedUser.approval_status).toBe('approved');
+    expect(approvedUser.approved_by).toBe('admin@example.com');
+    expect(approvedUser.approved_at).toBeGreaterThan(0);
+
+    const approvedMe = (await (
+      await workerFetch('/api/me', { headers: { Cookie: `${SESSION_COOKIE_NAME}=pending-web` } })
+    ).json()) as MeResponse;
+    expect(approvedMe.user.approval_status).toBe('approved');
+    expect(approvedMe.user.approved_by).toBeNull(); // admin email redacted for non-admin
+    expect(approvedMe.config.r2_public_host).toBe('downloads.example.com');
+
+    const itemsAfterApprove = await workerFetch('/api/items', {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=pending-web` },
+    });
+    expect(itemsAfterApprove.status).toBe(200);
+    expect(((await itemsAfterApprove.json()) as UserCatalogItem[]).length).toBe(2);
+
+    const compAfterApprove = await workerFetch('/api/companion/latest?platform=win-x64', {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=pending-web` },
+    });
+    expect(compAfterApprove.status).toBe(200);
+    const compBody = (await compAfterApprove.json()) as { release: { version: string; updated_by: string } | null };
+    expect(compBody.release?.version).toBe('2.4.0');
+    expect(compBody.release?.updated_by).toBe(''); // admin email redacted for non-admin
+
+    // Mint a live tool token + in-flight auth handoff before revoking approval.
+    const ttRes = await workerFetch(`/api/items/${APP_ID_1}/tool-token`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer pending-ext', 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(ttRes.status).toBe(200);
+    const tt = (await ttRes.json()) as ToolTokenResponse;
+
+    const handoffCode = 'handoff-before-revoke';
+    const verifier = 'a'.repeat(64);
+    const challenge = await computePkceChallenge(verifier);
+    await env.DB.prepare(
+      `INSERT INTO auth_handoffs (code_hash, email, ext_code_challenge, expires_at)
+       VALUES (?, 'newbie@example.com', ?, ?)`,
+    )
+      .bind(await sha256Hex(handoffCode), challenge, now + 60)
+      .run();
+
+    // 6. Cannot revoke approval of an admin directly (409 CONFLICT).
+    const unapproveAdmin = await workerFetch('/api/admin/users/admin%40example.com/approval', {
+      method: 'PATCH',
+      headers: cookieHeaders('adm-stale'),
+      body: JSON.stringify({ approval_status: 'pending' }),
+    });
+    expect(unapproveAdmin.status).toBe(409);
+
+    // 7. Revoking approval works immediately (even without fresh step-up) and invalidates sessions, tool tokens, and handoffs.
+    const revokeRes = await workerFetch('/api/admin/users/newbie%40example.com/approval', {
+      method: 'PATCH',
+      headers: cookieHeaders('adm-stale'),
+      body: JSON.stringify({ approval_status: 'pending' }),
+    });
+    expect(revokeRes.status).toBe(200);
+    const revokedUser = (await revokeRes.json()) as User;
+    expect(revokedUser.approval_status).toBe('pending');
+    expect(revokedUser.approved_by).toBeNull();
+
+    expect(
+      (await workerFetch('/api/me', { headers: { Cookie: `${SESSION_COOKIE_NAME}=pending-web` } })).status,
+    ).toBe(401);
+    expect(
+      (await workerFetch('/api/me', { headers: { Authorization: 'Bearer pending-ext' } })).status,
+    ).toBe(401);
+    expect(
+      (await workerFetch('/api/tool/secrets', { headers: { Authorization: `Bearer ${tt.token}` } })).status,
+    ).toBe(401);
+    expect(
+      (
+        await workerFetch('/auth/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: handoffCode, code_verifier: verifier }),
+        })
+      ).status,
+    ).toBe(401);
+
+    // Defense-in-depth: even if a tool_token row existed for a pending user, /api/tool/secrets rejects with 403.
+    const manualTt = 'tt_manual_pending_check_token_123456';
+    await env.DB.prepare(
+      `INSERT INTO tool_tokens (token_hash, email, item_id, uses, created_at, expires_at)
+       VALUES (?, 'newbie@example.com', ?, 0, ?, ?)`,
+    )
+      .bind(await hmacSha256Hex(env.JWT_SECRET, manualTt), APP_ID_1, now, now + 600)
+      .run();
+    expect(
+      (await workerFetch('/api/tool/secrets', { headers: { Authorization: `Bearer ${manualTt}` } })).status,
+    ).toBe(403);
+
+    // 8. Pre-approve a never-signed-in email + promoting a pending user to admin auto-approves them + deleting item_access-only email succeeds.
+    expect(
+      (
+        await workerFetch('/api/admin/access/grant', {
+          method: 'POST',
+          headers: cookieHeaders('adm-fresh'),
+          body: JSON.stringify({ email: 'grantonly@example.com', item_ids: [APP_ID_1] }),
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await workerFetch('/api/admin/users/grantonly%40example.com', {
+          method: 'DELETE',
+          headers: cookieHeaders('adm-fresh'),
+        })
+      ).status,
+    ).toBe(204);
+
+    const preApproveRes = await workerFetch('/api/admin/users/preapproved%40example.com/approval', {
+      method: 'PATCH',
+      headers: cookieHeaders('adm-fresh'),
+      body: JSON.stringify({ approval_status: 'approved' }),
+    });
+    expect(preApproveRes.status).toBe(200);
+    const preApproved = (await preApproveRes.json()) as User;
+    expect(preApproved.approval_status).toBe('approved');
+    expect(preApproved.last_login_at).toBeNull();
+
+    const promotePendingRes = await workerFetch('/api/admin/users/newbie%40example.com/role', {
+      method: 'PATCH',
+      headers: cookieHeaders('adm-fresh'),
+      body: JSON.stringify({ role: 'admin' }),
+    });
+    expect(promotePendingRes.status).toBe(200);
+    const promoted = (await promotePendingRes.json()) as User;
+    expect(promoted.role).toBe('admin');
+    expect(promoted.approval_status).toBe('approved');
+
+    // 9. OAuth Login CSRF cookie binding on web /auth/google -> /auth/callback.
+    const startRes = await workerFetch('/auth/google?client=web', { redirect: 'manual' });
+    expect(startRes.status).toBe(302);
+    const setCookie = startRes.headers.get('Set-Cookie') ?? '';
+    expect(setCookie).toContain('em_oauth_state=');
+    expect(setCookie).toContain('HttpOnly');
+    expect(setCookie).toContain('SameSite=Lax');
+    const googleLoc = new URL(startRes.headers.get('Location') ?? '');
+    const stateVal = googleLoc.searchParams.get('state') ?? '';
+    expect(stateVal.length).toBeGreaterThan(10);
+
+    // Missing em_oauth_state cookie -> rejected as invalid_state WITHOUT burning oauth_states row or clearing cookie.
+    const csrfCallbackRes = await workerFetch(
+      `/auth/callback?state=${encodeURIComponent(stateVal)}&code=fake-code`,
+      { redirect: 'manual' },
+    );
+    expect(csrfCallbackRes.status).toBe(302);
+    expect(csrfCallbackRes.headers.get('Location')).toBe('/?auth_error=invalid_state');
+    expect(csrfCallbackRes.headers.get('Set-Cookie')).toBeNull();
+    const preservedState = await env.DB.prepare(
+      `SELECT state_hash FROM oauth_states WHERE state_hash = ?`,
+    )
+      .bind(await sha256Hex(stateVal))
+      .first<{ state_hash: string }>();
+    expect(preservedState).not.toBeNull();
+  });
+
+  it('creates pending users on fresh Google OAuth login, preserves pending on re-login, and auto-approves ADMIN_EMAIL / pre-approved users', async () => {
+    const { publicKey, privateKey } = await generateKeyPair('RS256');
+    const pubJwk = { ...(await exportJWK(publicKey)), kid: 'test-google-key-1', alg: 'RS256', use: 'sig' };
+    const now = nowEpochSeconds();
+
+    // Seed a pre-approved user before they ever sign in.
+    await env.DB.prepare(
+      `INSERT INTO users (id, email, name, avatar_url, role, approval_status, approved_by, approved_at, created_at, last_login_at)
+       VALUES (?, 'preapproved@example.com', NULL, NULL, 'user', 'approved', 'admin@example.com', ?, ?, NULL)`,
+    )
+      .bind(crypto.randomUUID(), now, now)
+      .run();
+
+    let nextEmail = 'stranger@gmail.com';
+    let nextNonce = '';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url === 'https://www.googleapis.com/oauth2/v3/certs') {
+        return new Response(JSON.stringify({ keys: [pubJwk] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=60' },
+        });
+      }
+      if (url === 'https://oauth2.googleapis.com/token') {
+        const idToken = await new SignJWT({
+          email: nextEmail,
+          email_verified: true,
+          name: nextEmail.split('@')[0],
+          nonce: nextNonce,
+          auth_time: nowEpochSeconds(),
+        })
+          .setProtectedHeader({ alg: 'RS256', kid: 'test-google-key-1' })
+          .setIssuer('https://accounts.google.com')
+          .setAudience(env.GOOGLE_CLIENT_ID)
+          .setIssuedAt()
+          .setExpirationTime('10m')
+          .sign(privateKey);
+
+        return new Response(JSON.stringify({ id_token: idToken }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('unexpected fetch', { status: 500 });
+    });
+
+    async function completeWebOAuthLogin(email: string): Promise<{ sessionToken: string }> {
+      nextEmail = email;
+      const startRes = await workerFetch('/auth/google?client=web', { redirect: 'manual' });
+      expect(startRes.status).toBe(302);
+      const googleUrl = new URL(startRes.headers.get('Location') ?? '');
+      const state = googleUrl.searchParams.get('state') ?? '';
+      nextNonce = googleUrl.searchParams.get('nonce') ?? '';
+      const oauthCookieHeader = (startRes.headers.get('Set-Cookie') ?? '').split(';')[0] ?? '';
+
+      const cbRes = await workerFetch(
+        `/auth/callback?state=${encodeURIComponent(state)}&code=mock-auth-code`,
+        {
+          headers: { Cookie: oauthCookieHeader },
+          redirect: 'manual',
+        },
+      );
+      expect(cbRes.status).toBe(302);
+      expect(cbRes.headers.get('Location')).toBe('/');
+      const setCookies = cbRes.headers.getSetCookie();
+      const sessionCookie = setCookies.find((c) => c.startsWith(`${SESSION_COOKIE_NAME}=`));
+      expect(sessionCookie).toBeTruthy();
+      expect(setCookies.some((c) => c.startsWith('em_oauth_state=;'))).toBe(true);
+      const sessionToken = sessionCookie!.split(';')[0]!.slice(`${SESSION_COOKIE_NAME}=`.length);
+      return { sessionToken };
+    }
+
+    try {
+      // 1. Brand-new Google user -> lands in 'pending', blocked from /api/items and /api/companion/latest.
+      const firstLogin = await completeWebOAuthLogin('stranger@gmail.com');
+      const me1 = (await (
+        await workerFetch('/api/me', { headers: { Cookie: `${SESSION_COOKIE_NAME}=${firstLogin.sessionToken}` } })
+      ).json()) as MeResponse;
+      expect(me1.user.email).toBe('stranger@gmail.com');
+      expect(me1.user.role).toBe('user');
+      expect(me1.user.approval_status).toBe('pending');
+      expect(me1.config.manager_extension_id).toBeNull();
+      expect(
+        (
+          await workerFetch('/api/items', {
+            headers: { Cookie: `${SESSION_COOKIE_NAME}=${firstLogin.sessionToken}` },
+          })
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await workerFetch('/api/companion/latest?platform=win-x64', {
+            headers: { Cookie: `${SESSION_COOKIE_NAME}=${firstLogin.sessionToken}` },
+          })
+        ).status,
+      ).toBe(403);
+
+      // 2. Logging in again as stranger@gmail.com MUST remain 'pending'.
+      const secondLogin = await completeWebOAuthLogin('stranger@gmail.com');
+      const me2 = (await (
+        await workerFetch('/api/me', { headers: { Cookie: `${SESSION_COOKIE_NAME}=${secondLogin.sessionToken}` } })
+      ).json()) as MeResponse;
+      expect(me2.user.approval_status).toBe('pending');
+
+      // 3. Configured ADMIN_EMAIL auto-promotes AND auto-approves on login.
+      const adminLogin = await completeWebOAuthLogin('admin@example.com');
+      const adminMe = (await (
+        await workerFetch('/api/me', { headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminLogin.sessionToken}` } })
+      ).json()) as MeResponse;
+      expect(adminMe.user.role).toBe('admin');
+      expect(adminMe.user.approval_status).toBe('approved');
+      expect(
+        (
+          await workerFetch('/api/admin/users', {
+            headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminLogin.sessionToken}` },
+          })
+        ).status,
+      ).toBe(200);
+
+      // 4. Pre-approved user stays approved on first Google login.
+      const preLogin = await completeWebOAuthLogin('preapproved@example.com');
+      const preMe = (await (
+        await workerFetch('/api/me', { headers: { Cookie: `${SESSION_COOKIE_NAME}=${preLogin.sessionToken}` } })
+      ).json()) as MeResponse;
+      expect(preMe.user.approval_status).toBe('approved');
+      expect(
+        (
+          await workerFetch('/api/items', {
+            headers: { Cookie: `${SESSION_COOKIE_NAME}=${preLogin.sessionToken}` },
+          })
+        ).status,
+      ).toBe(200);
+    } finally {
+      fetchSpy.mockRestore();
     }
   });
 });

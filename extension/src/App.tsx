@@ -164,8 +164,37 @@ export function App({ mode }: AppProps) {
     setCatalogLoading(true);
     setCatalogError(null);
 
-    const [meRes, itemsRes, cacheRes] = await Promise.all([
-      sendExtensionMessage({ type: 'api.me' }),
+    const meRes = await sendExtensionMessage({ type: 'api.me' });
+    if (!meRes.ok) {
+      if (meRes.code === 'UNAUTHENTICATED') {
+        setUser(null);
+        setCatalog([]);
+        setCachedCatalog([]);
+        setCompanionApps([]);
+        setPolicyEntries([]);
+        setManagedExtensions([]);
+        setCompanionUpdate(null);
+      } else {
+        setCatalogError(meRes.message);
+      }
+      setCatalogLoading(false);
+      return;
+    }
+
+    setUser(meRes.data.user);
+    if (meRes.data.user.approval_status !== 'approved') {
+      setCatalog([]);
+      setCachedCatalog([]);
+      setCompanionApps([]);
+      setPolicyEntries([]);
+      setManagedExtensions([]);
+      setCompanionUpdate(null);
+      setDiagnosticsOpen(false);
+      setCatalogLoading(false);
+      return;
+    }
+
+    const [itemsRes, cacheRes] = await Promise.all([
       sendExtensionMessage({ type: 'api.listItems' }),
       sendExtensionMessage({ type: 'cache.getCatalog' }),
     ]);
@@ -174,15 +203,28 @@ export function App({ mode }: AppProps) {
       setCachedCatalog(cacheRes.data);
     }
 
-    if ((!meRes.ok && meRes.code === 'UNAUTHENTICATED') || (!itemsRes.ok && itemsRes.code === 'UNAUTHENTICATED')) {
+    if (!itemsRes.ok && itemsRes.code === 'UNAUTHENTICATED') {
       setUser(null);
       setCatalog([]);
       setCatalogLoading(false);
       return;
     }
 
-    if (meRes.ok) {
-      setUser(meRes.data.user);
+    if (!itemsRes.ok && itemsRes.code === 'ACCOUNT_PENDING') {
+      setCatalog([]);
+      setCachedCatalog([]);
+      setCompanionApps([]);
+      setPolicyEntries([]);
+      setManagedExtensions([]);
+      setCompanionUpdate(null);
+      setDiagnosticsOpen(false);
+      setUser((prev) =>
+        prev
+          ? { ...prev, approval_status: 'pending', approved_by: null, approved_at: null }
+          : prev,
+      );
+      setCatalogLoading(false);
+      return;
     }
 
     if (itemsRes.ok) {
@@ -260,25 +302,35 @@ export function App({ mode }: AppProps) {
     };
   }, []);
 
+  const isPendingApproval = Boolean(user && !demoMode && user.approval_status !== 'approved');
+
   // Refresh state when a long-running native port operation transitions to finished
   useEffect(() => {
     const prev = prevOpStatusRef.current;
     const curr = activeOp?.status ?? null;
     prevOpStatusRef.current = curr;
 
-    if (prev === 'running' && (curr === 'succeeded' || curr === 'failed') && user && !demoMode) {
+    if (
+      prev === 'running' &&
+      (curr === 'succeeded' || curr === 'failed') &&
+      user &&
+      !demoMode &&
+      !isPendingApproval
+    ) {
       void refreshInstalledExtensions();
       void checkCompanion();
     }
-  }, [activeOp?.status, user, demoMode, refreshInstalledExtensions, checkCompanion]);
+  }, [activeOp?.status, user, demoMode, isPendingApproval, refreshInstalledExtensions, checkCompanion]);
 
   // Fetch data when signed in (live mode)
   useEffect(() => {
     if (!user || demoMode) return;
-    void refreshInstalledExtensions();
-    void checkCompanion();
     void loadAuthenticatedData();
-  }, [user?.id, demoMode, refreshInstalledExtensions, checkCompanion, loadAuthenticatedData]);
+    if (user.approval_status === 'approved') {
+      void refreshInstalledExtensions();
+      void checkCompanion();
+    }
+  }, [user?.id, user?.approval_status, demoMode, refreshInstalledExtensions, checkCompanion, loadAuthenticatedData]);
 
   // Subscribe to chrome.management events for live install/enable status updates
   useEffect(() => {
@@ -684,6 +736,54 @@ export function App({ mode }: AppProps) {
           onEnterDemo={handleEnterDemo}
           onOpenPrivacy={handleOpenPrivacy}
         />
+      </div>
+    );
+  }
+
+  if (isPendingApproval && user) {
+    return (
+      <div className={shellClass}>
+        <main className="flex flex-1 flex-col items-center justify-center p-6 text-center">
+          <div className="w-full max-w-sm space-y-4 rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] p-5 text-left shadow-xs">
+            <div className="space-y-1">
+              <span className="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                Pending admin approval
+              </span>
+              <h1 className="text-base font-semibold text-[var(--text-primary)]">
+                Waiting for admin approval
+              </h1>
+              <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                Your Google account is signed in, but an administrator must approve your account before you can access the catalog or companion tools.
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2 text-xs">
+              {user.name && <div className="font-medium text-[var(--text-primary)] truncate">{user.name}</div>}
+              <div className="text-[var(--text-secondary)] truncate" title={user.email}>
+                {user.email}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void loadAuthenticatedData()}
+                disabled={catalogLoading || signingOut}
+                className="inline-flex min-h-8 flex-1 items-center justify-center rounded-lg bg-[var(--brand)] px-3 py-1.5 text-xs font-semibold text-[var(--brand-contrast)] hover:opacity-95 disabled:opacity-60"
+              >
+                {catalogLoading ? 'Checking…' : 'Check status'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                disabled={signingOut || catalogLoading}
+                className="inline-flex min-h-8 items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)] disabled:opacity-60"
+              >
+                {signingOut ? 'Signing out…' : 'Sign out'}
+              </button>
+            </div>
+          </div>
+        </main>
       </div>
     );
   }

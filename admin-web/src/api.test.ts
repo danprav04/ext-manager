@@ -3,7 +3,9 @@ import type { ItemArtifact } from '@extmanager/shared';
 import {
   ApiClientError,
   api,
+  apiRequest,
   formatApiError,
+  setAccountPendingHandler,
   setReauthRequiredHandler,
   setUnauthorizedHandler,
 } from './api';
@@ -24,6 +26,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   setUnauthorizedHandler(null);
   setReauthRequiredHandler(null);
+  setAccountPendingHandler(null);
 });
 
 function mockFetchResponse(status: number, body?: unknown) {
@@ -484,5 +487,47 @@ describe('utils', () => {
 
     expect(getCompanionInstallerLinks('win-x64', '../bad')).toEqual([]);
     expect(getCompanionInstallerLinks('linux-x64', '')).toEqual([]);
+  });
+
+  it('calls setUserApproval with CSRF header and handles 403 ACCOUNT_PENDING globally', async () => {
+    const approveMock = mockFetchResponse(200, {
+      id: 'u-1',
+      email: 'alice@example.com',
+      name: 'Alice',
+      avatar_url: null,
+      role: 'user',
+      approval_status: 'approved',
+      approved_by: 'admin@example.com',
+      approved_at: 1_700_000_000,
+      created_at: 1_700_000_000,
+      last_login_at: 1_700_000_000,
+    });
+
+    const updated = await api.setUserApproval('Alice@Example.com', 'approved');
+    expect(updated.approval_status).toBe('approved');
+    expect(approveMock).toHaveBeenCalledTimes(1);
+    const [reqUrl, reqInit] = approveMock.mock.calls[0]!;
+    expect(reqUrl).toBe('/api/admin/users/alice%40example.com/approval');
+    expect(reqInit?.method).toBe('PATCH');
+    expect(new Headers(reqInit?.headers).get('X-EM-CSRF')).toBe('1');
+    expect(reqInit?.body).toBe(JSON.stringify({ approval_status: 'approved' }));
+
+    const pendingHandler = vi.fn();
+    setAccountPendingHandler(pendingHandler);
+    mockFetchResponse(403, {
+      error: {
+        code: 'ACCOUNT_PENDING',
+        message: 'Your account is waiting for administrator approval.',
+      },
+    });
+    await expect(apiRequest('/api/items')).rejects.toMatchObject({
+      status: 403,
+      code: 'ACCOUNT_PENDING',
+    });
+    expect(pendingHandler).toHaveBeenCalledTimes(1);
+
+    expect(
+      formatApiError(new ApiClientError(403, 'ACCOUNT_PENDING', 'raw message')),
+    ).toContain('waiting for administrator approval');
   });
 });

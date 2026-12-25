@@ -6,6 +6,8 @@
  */
 
 export type Role = 'admin' | 'user';
+export const APPROVAL_STATUSES = ['pending', 'approved'] as const;
+export type ApprovalStatus = (typeof APPROVAL_STATUSES)[number];
 export type ClientKind = 'web' | 'extension';
 
 export const ITEM_TYPES = ['chrome_extension', 'utility_app'] as const;
@@ -44,6 +46,7 @@ export type ApiErrorCode =
   | 'VALIDATION_FAILED'
   | 'UNAUTHENTICATED'
   | 'FORBIDDEN'
+  | 'ACCOUNT_PENDING'
   | 'REAUTH_REQUIRED'
   | 'NOT_FOUND'
   | 'CONFLICT'
@@ -60,6 +63,9 @@ export interface User {
   name: string | null;
   avatar_url: string | null;
   role: Role;
+  approval_status: ApprovalStatus;
+  approved_by: string | null;
+  approved_at: number | null;
   created_at: number;
   last_login_at: number | null;
 }
@@ -331,6 +337,9 @@ export interface UserSummary {
   name: string | null;
   avatar_url: string | null;
   role: Role;
+  approval_status: ApprovalStatus;
+  approved_by: string | null;
+  approved_at: number | null;
   has_logged_in: boolean;
   last_login_at: number | null;
   active_session_count: number;
@@ -339,6 +348,10 @@ export interface UserSummary {
 
 export interface RoleChangeRequest {
   role: Role;
+}
+
+export interface ApprovalChangeRequest {
+  approval_status: ApprovalStatus;
 }
 
 // ---------- Secrets & Tool-Scoped Secret Tokens ----------
@@ -507,6 +520,8 @@ export const AUDIT_ACTIONS = [
   'session.revoke_all',
   'user.auto_promote',
   'user.role_change',
+  'user.approve',
+  'user.revoke_approval',
   'user.delete',
   'item.create',
   'item.update',

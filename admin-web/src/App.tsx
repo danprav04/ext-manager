@@ -1,15 +1,15 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { MeResponse } from '@extmanager/shared';
 import {
   ApiClientError,
   api,
   formatApiError,
+  setAccountPendingHandler,
   setReauthRequiredHandler,
   setUnauthorizedHandler,
 } from './api';
 import { ModalDialog } from './components/Dialog';
 import { UserAvatar } from './components/ExtensionIcon';
-import { InstallExtensionDialog } from './components/InstallExtensionDialog';
 import {
   AlertTriangleIcon,
   ClipboardListIcon,
@@ -26,14 +26,38 @@ import {
   UsersIcon,
 } from './components/Icons';
 import { ToastProvider, useToast } from './components/Toast';
-import { AccessControlTab } from './tabs/AccessControlTab';
-import { AuditLogsTab } from './tabs/AuditLogsTab';
-import { CatalogTab } from './tabs/CatalogTab';
-import { ChromePolicyTab } from './tabs/ChromePolicyTab';
-import { CompanionReleasesTab } from './tabs/CompanionReleasesTab';
-import { ItemsTab } from './tabs/ItemsTab';
-import { SecretsTab } from './tabs/SecretsTab';
-import { formatRemainingDuration, friendlyAuthError } from './utils';
+import {
+  formatRemainingDuration,
+  friendlyAuthError,
+  friendlyChromePolicyError,
+} from './auth-utils';
+
+// Lazy-load all authenticated portal, companion, and admin views so unauthenticated
+// and pending-approval sessions never download or mount portal/companion bundles.
+const AccessControlTab = lazy(() =>
+  import('./tabs/AccessControlTab').then((m) => ({ default: m.AccessControlTab })),
+);
+const AuditLogsTab = lazy(() =>
+  import('./tabs/AuditLogsTab').then((m) => ({ default: m.AuditLogsTab })),
+);
+const CatalogTab = lazy(() =>
+  import('./tabs/CatalogTab').then((m) => ({ default: m.CatalogTab })),
+);
+const ChromePolicyTab = lazy(() =>
+  import('./tabs/ChromePolicyTab').then((m) => ({ default: m.ChromePolicyTab })),
+);
+const CompanionReleasesTab = lazy(() =>
+  import('./tabs/CompanionReleasesTab').then((m) => ({ default: m.CompanionReleasesTab })),
+);
+const ItemsTab = lazy(() =>
+  import('./tabs/ItemsTab').then((m) => ({ default: m.ItemsTab })),
+);
+const SecretsTab = lazy(() =>
+  import('./tabs/SecretsTab').then((m) => ({ default: m.SecretsTab })),
+);
+const InstallExtensionDialog = lazy(() =>
+  import('./components/InstallExtensionDialog').then((m) => ({ default: m.InstallExtensionDialog })),
+);
 
 type AdminTabId =
   | 'catalog'
@@ -107,16 +131,33 @@ function GoogleMark() {
   );
 }
 
+function TabLoadingFallback() {
+  return (
+    <div className="panel p-12 flex flex-col items-center justify-center gap-3 text-[var(--text-muted)]">
+      <span className="spinner spinner-lg" aria-hidden="true" />
+      <p className="m-0 text-sm">Loading view…</p>
+    </div>
+  );
+}
+
 function AdminApp() {
   const toast = useToast();
   const [auth, setAuth] = useState<AuthState>({ kind: 'loading' });
   const [authErrorMessage, setAuthErrorMessage] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<AdminTabId>('items');
   const [signingOut, setSigningOut] = useState(false);
+  const [checkingApproval, setCheckingApproval] = useState(false);
+  const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
   const [installDialogOpen, setInstallDialogOpen] = useState(false);
   const [reauthPrompt, setReauthPrompt] = useState<string | null>(null);
   const [nowEpoch, setNowEpoch] = useState(() => Math.floor(Date.now() / 1000));
   const tabRefs = useRef<Partial<Record<AdminTabId, HTMLButtonElement | null>>>({});
+  const pendingRecheckInFlightRef = useRef(false);
+  const deferredAdminUrlRef = useRef<{
+    tab?: AdminTabId;
+    chromePolicyConnected?: boolean;
+    chromePolicyError?: string;
+  } | null>(null);
 
   const checkSession = useCallback(async (signal?: AbortSignal) => {
     setAuth({ kind: 'loading' });
@@ -131,8 +172,33 @@ function AdminApp() {
         return;
       }
       setAuth({ kind: 'error', message: formatApiError(err) });
+    } finally {
+      pendingRecheckInFlightRef.current = false;
     }
   }, []);
+
+  const recheckApprovalStatus = useCallback(async () => {
+    if (checkingApproval) return;
+    setCheckingApproval(true);
+    try {
+      const me = await api.me({ suppressUnauthorized: true });
+      setAuth({ kind: 'authenticated', me });
+      if (me.user.approval_status === 'approved') {
+        setActiveTab(me.user.role === 'admin' ? 'items' : 'catalog');
+        toast.success('Your account has been approved.');
+      } else {
+        toast.info('Your account is still waiting for administrator approval.');
+      }
+    } catch (err) {
+      if (err instanceof ApiClientError && err.status === 401) {
+        setAuth({ kind: 'unauthenticated' });
+        return;
+      }
+      toast.error(`Could not check approval status: ${formatApiError(err)}`);
+    } finally {
+      setCheckingApproval(false);
+    }
+  }, [checkingApproval, toast]);
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -145,9 +211,15 @@ function AdminApp() {
       urlDirty = true;
     }
 
+    const deferred: {
+      tab?: AdminTabId;
+      chromePolicyConnected?: boolean;
+      chromePolicyError?: string;
+    } = {};
+
     const tabParam = url.searchParams.get('tab');
     if (tabParam === 'chrome-policy') {
-      setActiveTab('chrome-policy');
+      deferred.tab = 'chrome-policy';
       url.searchParams.delete('tab');
       urlDirty = true;
     }
@@ -155,7 +227,7 @@ function AdminApp() {
     const chromePolicyParam = url.searchParams.get('chrome_policy');
     if (chromePolicyParam !== null) {
       if (chromePolicyParam === 'connected') {
-        toast.success('Connected Google Admin for Chrome Policy sync.');
+        deferred.chromePolicyConnected = true;
       }
       url.searchParams.delete('chrome_policy');
       urlDirty = true;
@@ -163,13 +235,13 @@ function AdminApp() {
 
     const chromePolicyError = url.searchParams.get('chrome_policy_error');
     if (chromePolicyError !== null) {
-      toast.error(
-        chromePolicyError.trim()
-          ? `Google Admin connection failed: ${chromePolicyError}`
-          : 'Google Admin connection failed.',
-      );
+      deferred.chromePolicyError = chromePolicyError;
       url.searchParams.delete('chrome_policy_error');
       urlDirty = true;
+    }
+
+    if (deferred.tab || deferred.chromePolicyConnected || deferred.chromePolicyError !== undefined) {
+      deferredAdminUrlRef.current = deferred;
     }
 
     if (urlDirty) {
@@ -178,10 +250,21 @@ function AdminApp() {
     }
 
     setUnauthorizedHandler(() => {
+      setInstallDialogOpen(false);
+      setReauthPrompt(null);
+      setPendingApprovalCount(0);
       setAuth({ kind: 'unauthenticated' });
     });
     setReauthRequiredHandler((message) => {
       setReauthPrompt(message);
+    });
+    setAccountPendingHandler(() => {
+      setInstallDialogOpen(false);
+      setReauthPrompt(null);
+      setPendingApprovalCount(0);
+      if (pendingRecheckInFlightRef.current) return;
+      pendingRecheckInFlightRef.current = true;
+      void checkSession();
     });
 
     const controller = new AbortController();
@@ -191,8 +274,51 @@ function AdminApp() {
       controller.abort();
       setUnauthorizedHandler(null);
       setReauthRequiredHandler(null);
+      setAccountPendingHandler(null);
     };
-  }, [checkSession, toast]);
+  }, [checkSession]);
+
+  const approvedAdminEmail =
+    auth.kind === 'authenticated' &&
+    auth.me.user.approval_status === 'approved' &&
+    auth.me.user.role === 'admin'
+      ? auth.me.user.email
+      : null;
+
+  // Apply admin-only URL return params only after verifying an approved admin session.
+  useEffect(() => {
+    if (!approvedAdminEmail) return;
+    const deferred = deferredAdminUrlRef.current;
+    if (!deferred) return;
+    deferredAdminUrlRef.current = null;
+    if (deferred.tab) {
+      setActiveTab(deferred.tab);
+    }
+    if (deferred.chromePolicyConnected) {
+      toast.success('Connected Google Admin for Chrome Policy sync.');
+    }
+    if (deferred.chromePolicyError !== undefined) {
+      toast.error(friendlyChromePolicyError(deferred.chromePolicyError));
+    }
+  }, [approvedAdminEmail, toast]);
+
+  // Load pending-approval badge count for approved admins.
+  useEffect(() => {
+    if (!approvedAdminEmail) {
+      setPendingApprovalCount(0);
+      return;
+    }
+    const controller = new AbortController();
+    void api
+      .listUsers(controller.signal)
+      .then((list) => {
+        setPendingApprovalCount(list.filter((u) => u.approval_status === 'pending').length);
+      })
+      .catch(() => {
+        // Ignore transient count fetch error; AccessControlTab will display any load error.
+      });
+    return () => controller.abort();
+  }, [approvedAdminEmail]);
 
   // Periodically update clock for the admin header step-up re-auth status indicator.
   useEffect(() => {
@@ -202,8 +328,9 @@ function AdminApp() {
 
   useEffect(() => {
     if (auth.kind === 'authenticated') {
-      const isAdmin = auth.me.user.role === 'admin';
-      if (!isAdmin) {
+      if (auth.me.user.approval_status !== 'approved') {
+        document.title = 'Waiting for Approval | ExtManager';
+      } else if (auth.me.user.role !== 'admin') {
         document.title = 'Team Catalog | ExtManager';
       } else {
         const tab = ADMIN_TABS.find((t) => t.id === activeTab);
@@ -297,7 +424,7 @@ function AdminApp() {
                 ExtManager Portal
               </h1>
               <p className="mt-1.5 mb-0 text-sm text-[var(--text-muted)]">
-                Sign in with Google to view your team&apos;s approved Chrome extensions and desktop tools, verify checksums, and manage organization access.
+                Sign in with Google to access approved organization tools. New accounts require administrator approval before access is granted.
               </p>
             </div>
           </div>
@@ -314,19 +441,11 @@ function AdminApp() {
               <GoogleMark />
               <span>Sign in with Google</span>
             </a>
-            <button
-              type="button"
-              className="btn btn-ghost w-full min-block-size-[40px] text-sm"
-              onClick={() => setInstallDialogOpen(true)}
-            >
-              <PuzzleIcon className="w-4 h-4 shrink-0" />
-              <span>Install Manager Extension</span>
-            </button>
           </div>
 
           <div className="border-t border-[var(--border)] pt-4 flex flex-col gap-2 text-xs text-[var(--text-muted)]">
             <p className="m-0">
-              We request only <code>openid email profile</code> scopes. Your local installed-extensions inventory stays on your device.
+              We request only <code>openid email profile</code> scopes. Access is strictly restricted to administrator-approved accounts.
             </p>
             <div className="flex items-center justify-between gap-2">
               <span>Same-origin HttpOnly cookies &amp; RBAC</span>
@@ -336,17 +455,79 @@ function AdminApp() {
             </div>
           </div>
         </div>
-        <InstallExtensionDialog
-          open={installDialogOpen}
-          onClose={() => setInstallDialogOpen(false)}
-          isAuthenticated={false}
-          managerExtensionId={null}
-        />
       </main>
     );
   }
 
   const { user, session, config } = auth.me;
+
+  if (user.approval_status !== 'approved') {
+    return (
+      <main className="min-h-dvh flex items-center justify-center p-6">
+        <div className="panel w-full max-w-md p-7 flex flex-col gap-6">
+          <div className="flex flex-col items-start gap-3">
+            <span className="w-11 h-11 rounded-xl bg-[var(--warning-soft)] text-[var(--warning)] border border-[var(--warning-border)] flex items-center justify-center">
+              <ClockIcon className="w-6 h-6" />
+            </span>
+            <div>
+              <h1 className="m-0 text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+                Waiting for admin approval
+              </h1>
+              <p className="mt-1.5 mb-0 text-sm text-[var(--text-muted)]">
+                Your Google account is signed in, but an administrator must approve your account before you can access anything inside the portal.
+              </p>
+            </div>
+          </div>
+
+          <div className="surface-subtle p-3.5 flex items-center gap-3">
+            <UserAvatar name={user.name} email={user.email} avatarUrl={user.avatar_url} size="md" />
+            <div className="min-w-0 flex-1">
+              {user.name && (
+                <div className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                  {user.name}
+                </div>
+              )}
+              <div className="text-xs text-[var(--text-muted)] truncate" title={user.email}>
+                {user.email}
+              </div>
+              <div className="mt-1.5">
+                <span className="badge badge-warning">Pending admin approval</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <button
+              type="button"
+              className="btn btn-primary flex-1 min-block-size-[42px]"
+              onClick={() => void recheckApprovalStatus()}
+              disabled={checkingApproval || signingOut}
+            >
+              <RefreshIcon className={`w-4 h-4 ${checkingApproval ? 'animate-spin' : ''}`} />
+              <span>{checkingApproval ? 'Checking…' : 'Check approval status'}</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary min-block-size-[42px]"
+              onClick={() => void handleSignOut()}
+              disabled={signingOut || checkingApproval}
+            >
+              <LogOutIcon className="w-4 h-4" />
+              <span>{signingOut ? 'Signing out…' : 'Sign out'}</span>
+            </button>
+          </div>
+
+          <div className="border-t border-[var(--border)] pt-4 flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+            <span>Ask your administrator to approve your email</span>
+            <a href="/privacy" className="text-[var(--brand)] font-medium hover:underline">
+              Privacy Policy
+            </a>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
   const isAdmin = user.role === 'admin';
   const reauthValid = session.reauth_valid_until > nowEpoch;
 
@@ -445,6 +626,14 @@ function AdminApp() {
                   >
                     <TabIcon id={tab.id} />
                     <span>{tab.label}</span>
+                    {tab.id === 'access' && pendingApprovalCount > 0 && (
+                      <span
+                        className="badge badge-warning text-[10px] px-1.5 py-0 min-w-[18px] justify-center"
+                        title={`${pendingApprovalCount} account${pendingApprovalCount === 1 ? '' : 's'} waiting for approval`}
+                      >
+                        {pendingApprovalCount}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -454,38 +643,41 @@ function AdminApp() {
       </header>
 
       <main id="main-content" className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-6">
-        {!isAdmin ? (
-          <CatalogTab onOpenInstallExtension={() => setInstallDialogOpen(true)} />
-        ) : (
-          <div role="tabpanel" aria-labelledby={`tab-${activeTab}`}>
-            {activeTab === 'catalog' && (
-              <CatalogTab onOpenInstallExtension={() => setInstallDialogOpen(true)} />
-            )}
-            {activeTab === 'items' && (
-              <ItemsTab
-                allowedGithubOwners={config.allowed_github_owners}
-                r2PublicHost={config.r2_public_host}
-              />
-            )}
-            {activeTab === 'access' && (
-              <AccessControlTab
-                currentUserEmail={user.email}
-                onSelfModified={() => {
-                  void checkSession();
-                }}
-              />
-            )}
-            {activeTab === 'secrets' && <SecretsTab />}
-            {activeTab === 'companion' && (
-              <CompanionReleasesTab
-                allowedGithubOwners={config.allowed_github_owners}
-                r2PublicHost={config.r2_public_host}
-              />
-            )}
-            {activeTab === 'chrome-policy' && <ChromePolicyTab />}
-            {activeTab === 'audit' && <AuditLogsTab />}
-          </div>
-        )}
+        <Suspense fallback={<TabLoadingFallback />}>
+          {!isAdmin ? (
+            <CatalogTab onOpenInstallExtension={() => setInstallDialogOpen(true)} />
+          ) : (
+            <div role="tabpanel" aria-labelledby={`tab-${activeTab}`}>
+              {activeTab === 'catalog' && (
+                <CatalogTab onOpenInstallExtension={() => setInstallDialogOpen(true)} />
+              )}
+              {activeTab === 'items' && (
+                <ItemsTab
+                  allowedGithubOwners={config.allowed_github_owners}
+                  r2PublicHost={config.r2_public_host}
+                />
+              )}
+              {activeTab === 'access' && (
+                <AccessControlTab
+                  currentUserEmail={user.email}
+                  onPendingCountChange={setPendingApprovalCount}
+                  onSelfModified={() => {
+                    void checkSession();
+                  }}
+                />
+              )}
+              {activeTab === 'secrets' && <SecretsTab />}
+              {activeTab === 'companion' && (
+                <CompanionReleasesTab
+                  allowedGithubOwners={config.allowed_github_owners}
+                  r2PublicHost={config.r2_public_host}
+                />
+              )}
+              {activeTab === 'chrome-policy' && <ChromePolicyTab />}
+              {activeTab === 'audit' && <AuditLogsTab />}
+            </div>
+          )}
+        </Suspense>
       </main>
 
       <footer className="app-footer">
@@ -497,12 +689,16 @@ function AdminApp() {
         </div>
       </footer>
 
-      <InstallExtensionDialog
-        open={installDialogOpen}
-        onClose={() => setInstallDialogOpen(false)}
-        isAuthenticated={true}
-        managerExtensionId={config.manager_extension_id}
-      />
+      {installDialogOpen && (
+        <Suspense fallback={null}>
+          <InstallExtensionDialog
+            open={installDialogOpen}
+            onClose={() => setInstallDialogOpen(false)}
+            isAuthenticated={true}
+            managerExtensionId={config.manager_extension_id}
+          />
+        </Suspense>
+      )}
 
       <ModalDialog
         open={reauthPrompt !== null}
@@ -515,7 +711,7 @@ function AdminApp() {
             <AlertTriangleIcon className="w-4 h-4 shrink-0 mt-0.5" />
             <span>
               {reauthPrompt ||
-                'For security, role changes, artifact updates, and companion release publishing require a Google sign-in within the last 10 minutes.'}
+                'For security, user approvals, role changes, artifact updates, and companion release publishing require a Google sign-in within the last 10 minutes.'}
             </span>
           </div>
         </div>

@@ -1,4 +1,4 @@
-import type { ClientKind, Role, User } from '@extmanager/shared';
+import type { ApprovalStatus, ClientKind, Role, User } from '@extmanager/shared';
 import type { MiddlewareHandler } from 'hono';
 import {
   type AppEnv,
@@ -27,6 +27,9 @@ interface SessionJoinRow {
   name: string | null;
   avatar_url: string | null;
   role: Role;
+  approval_status: ApprovalStatus;
+  approved_by: string | null;
+  approved_at: number | null;
   created_at: number;
   last_login_at: number | null;
 }
@@ -77,10 +80,14 @@ export const requireSession: MiddlewareHandler<AppEnv> = async (c, next) => {
   const row = await c.env.DB.prepare(
     `SELECT s.token_hash, s.id AS session_id, s.email, s.client,
             s.created_at AS s_created_at, s.last_seen_at, s.expires_at, s.auth_time,
-            u.id, u.email AS u_email, u.name, u.avatar_url, u.role, u.created_at, u.last_login_at
+            u.id, u.email AS u_email, u.name, u.avatar_url, u.role,
+            u.approval_status, u.approved_by, u.approved_at,
+            u.created_at, u.last_login_at
      FROM sessions s
      JOIN users u ON u.email = s.email
-     WHERE s.token_hash = ? AND s.expires_at > ?`,
+     WHERE s.token_hash = ?
+       AND s.expires_at > ?
+       AND (u.sessions_revoked_at IS NULL OR s.created_at >= u.sessions_revoked_at)`,
   )
     .bind(tokenHash, now)
     .first<SessionJoinRow>();
@@ -95,7 +102,10 @@ export const requireSession: MiddlewareHandler<AppEnv> = async (c, next) => {
 
   let effectiveExpiresAt = row.expires_at;
   if (now - row.last_seen_at > SESSION_SLIDE_INTERVAL_SECONDS) {
-    const ttl = row.client === 'web' ? WEB_SESSION_TTL_SECONDS : EXTENSION_SESSION_TTL_SECONDS;
+    const ttl =
+      row.client === 'web' || row.approval_status !== 'approved'
+        ? WEB_SESSION_TTL_SECONDS
+        : EXTENSION_SESSION_TTL_SECONDS;
     effectiveExpiresAt = now + ttl;
     const slidePromise = c.env.DB.prepare(
       `UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE token_hash = ?`,
@@ -125,6 +135,9 @@ export const requireSession: MiddlewareHandler<AppEnv> = async (c, next) => {
     name: row.name,
     avatar_url: row.avatar_url,
     role: row.role,
+    approval_status: row.approval_status,
+    approved_by: row.approved_by,
+    approved_at: row.approved_at,
     created_at: row.created_at,
     last_login_at: row.last_login_at,
   };

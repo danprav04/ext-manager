@@ -1,4 +1,5 @@
 import {
+  APPROVAL_STATUSES,
   ARCHIVE_FORMATS,
   INSTALLER_KINDS,
   INSTALL_STRATEGIES,
@@ -8,6 +9,7 @@ import {
   isValidAnyItemId,
   isValidItemId,
   isValidSha256,
+  type ApprovalStatus,
   type AuthTokenResponse,
   type CatalogItemType,
   type CompanionRelease,
@@ -196,6 +198,10 @@ function isNullableNumber(value: unknown): value is number | null {
   return value === null || (typeof value === 'number' && Number.isFinite(value));
 }
 
+function isValidApprovalStatus(value: unknown): value is ApprovalStatus {
+  return isOneOf(APPROVAL_STATUSES, value);
+}
+
 export function isValidUser(raw: unknown): raw is User {
   if (!isRecord(raw)) return false;
   return (
@@ -206,6 +212,9 @@ export function isValidUser(raw: unknown): raw is User {
     isNullableString(raw.name) &&
     isNullableString(raw.avatar_url) &&
     isValidRole(raw.role) &&
+    (raw.approval_status === undefined || isValidApprovalStatus(raw.approval_status)) &&
+    (raw.approved_by === undefined || isNullableString(raw.approved_by)) &&
+    (raw.approved_at === undefined || isNullableNumber(raw.approved_at)) &&
     typeof raw.created_at === 'number' &&
     Number.isFinite(raw.created_at) &&
     isNullableNumber(raw.last_login_at)

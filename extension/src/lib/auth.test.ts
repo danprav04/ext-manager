@@ -113,6 +113,9 @@ describe('v2 session, catalog, ticket, and release guards', () => {
       name: 'Test User',
       avatar_url: 'https://lh3.googleusercontent.com/a/photo',
       role: 'user',
+      approval_status: 'approved',
+      approved_by: null,
+      approved_at: 1_700_000_050,
       created_at: 1_700_000_000,
       last_login_at: 1_700_000_100,
     };
@@ -125,6 +128,24 @@ describe('v2 session, catalog, ticket, and release guards', () => {
         user,
       }),
     ).toBe(true);
+
+    expect(
+      isValidAuthTokenResponse({
+        token: 'a'.repeat(32),
+        token_type: 'Bearer',
+        expires_at: 1_800_000_000,
+        user: { ...user, approval_status: 'pending', approved_at: null },
+      }),
+    ).toBe(true);
+
+    expect(
+      isValidAuthTokenResponse({
+        token: 'a'.repeat(32),
+        token_type: 'Bearer',
+        expires_at: 1_800_000_000,
+        user: { ...user, approval_status: 'invalid_state' },
+      }),
+    ).toBe(false);
 
     expect(
       isValidMeResponse({

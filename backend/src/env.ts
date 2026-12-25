@@ -61,6 +61,7 @@ export interface AppEnv {
 }
 
 export const SESSION_COOKIE_NAME = 'em_session';
+export const OAUTH_STATE_COOKIE_NAME = 'em_oauth_state';
 export const CSRF_HEADER_NAME = 'X-EM-CSRF';
 export const CSRF_HEADER_VALUE = '1';
 

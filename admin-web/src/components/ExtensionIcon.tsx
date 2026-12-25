@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { getInitials, safeHttpsUrl } from '../utils';
+import { getInitials, safeHttpsUrl } from '../auth-utils';
 
 interface ExtensionIconProps {
   name: string;

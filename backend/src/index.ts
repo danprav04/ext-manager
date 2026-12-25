@@ -3,6 +3,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { type AppEnv, MAX_JSON_BODY_BYTES, type WorkerEnv } from './env';
 import { apiError, handleAppError } from './lib/errors';
 import { requireAdmin } from './middleware/admin';
+import { requireApproved } from './middleware/approved';
 import { corsMiddleware } from './middleware/cors';
 import { applySecurityHeaders, isApiOrAuthPath, securityHeadersMiddleware } from './middleware/security-headers';
 import { requireSession } from './middleware/session';
@@ -72,18 +73,22 @@ app.route('/api/extensions', extensionsPublicRoutes);
 app.route('/api/tool/secrets', toolSecretsRoutes);
 
 // --- Authenticated user routes ---
+// /api/me is accessible to pending users (with config redacted) so the portal can render
+// the waiting-for-approval screen and allow sign-out.
 app.use('/api/me', requireSession);
 app.route('/api/me', meRoutes);
 
-app.use('/api/items', requireSession);
-app.use('/api/items/*', requireSession);
+// All catalog and companion endpoints strictly require an approved account.
+app.use('/api/items', requireSession, requireApproved);
+app.use('/api/items/*', requireSession, requireApproved);
 app.route('/api/items', catalogRoutes);
 
-app.use('/api/companion/*', requireSession);
+app.use('/api/companion', requireSession, requireApproved);
+app.use('/api/companion/*', requireSession, requireApproved);
 app.route('/api/companion', companionRoutes);
 
-// --- Admin routes (live session + admin role from D1) ---
-app.use('/api/admin/*', requireSession, requireAdmin);
+// --- Admin routes (live session + approved + admin role from D1) ---
+app.use('/api/admin/*', requireSession, requireApproved, requireAdmin);
 app.route('/api/admin/items', adminItemRoutes);
 app.route('/api/admin/companion-releases', adminCompanionReleaseRoutes);
 app.route('/api/admin/access', adminAccessRoutes);

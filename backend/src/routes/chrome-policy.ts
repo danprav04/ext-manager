@@ -278,6 +278,17 @@ chromePolicyAuthCallbackRoutes.get('/callback', async (c) => {
     return redirectToChromePolicyTab(c.env, { chrome_policy_error: 'invalid_state' });
   }
 
+  // Re-verify the initiating actor is still an approved admin in D1.
+  const actorRow = await c.env.DB.prepare(
+    `SELECT role, approval_status FROM users WHERE email = ?`,
+  )
+    .bind(stateRow.actor_email)
+    .first<{ role: string; approval_status: string }>();
+
+  if (!actorRow || actorRow.role !== 'admin' || actorRow.approval_status !== 'approved') {
+    return redirectToChromePolicyTab(c.env, { chrome_policy_error: 'forbidden' });
+  }
+
   if (errorParam) {
     return redirectToChromePolicyTab(c.env, { chrome_policy_error: 'oauth_denied' });
   }

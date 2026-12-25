@@ -46,6 +46,7 @@ export const companionRoutes = new Hono<AppEnv>();
 
 companionRoutes.get('/latest', validate('query', latestQuerySchema), async (c) => {
   const { platform } = c.req.valid('query');
+  const user = c.get('user');
   const release = await c.env.DB.prepare(
     `SELECT platform, version, url, sha256, size_bytes, release_notes, updated_by, updated_at
      FROM companion_releases
@@ -54,7 +55,22 @@ companionRoutes.get('/latest', validate('query', latestQuerySchema), async (c) =
     .bind(platform)
     .first<CompanionRelease>();
 
-  return c.json({ release: release ?? null }, 200);
+  if (!release) {
+    return c.json({ release: null }, 200);
+  }
+
+  return c.json(
+    {
+      release:
+        user.role === 'admin'
+          ? release
+          : {
+              ...release,
+              updated_by: '',
+            },
+    },
+    200,
+  );
 });
 
 companionRoutes.post('/update-ticket', validate('json', updateTicketBodySchema), async (c) => {

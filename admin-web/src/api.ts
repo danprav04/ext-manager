@@ -5,6 +5,8 @@ import {
   type AccessGrant,
   type ApiError,
   type ApiErrorCode,
+  type ApprovalChangeRequest,
+  type ApprovalStatus,
   type AuditLogPage,
   type AuditLogQuery,
   type CatalogItem,
@@ -54,6 +56,7 @@ export class ApiClientError extends Error {
 
 let onUnauthorized: (() => void) | null = null;
 let onReauthRequired: ((message: string) => void) | null = null;
+let onAccountPending: (() => void) | null = null;
 
 /**
  * Registers a global callback fired whenever an API request returns 401.
@@ -69,6 +72,13 @@ export function setReauthRequiredHandler(handler: ((message: string) => void) | 
   onReauthRequired = handler;
 }
 
+/**
+ * Registers a global callback fired whenever an API request returns 403 ACCOUNT_PENDING.
+ */
+export function setAccountPendingHandler(handler: (() => void) | null): void {
+  onAccountPending = handler;
+}
+
 export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
@@ -76,6 +86,7 @@ export interface RequestOptions {
   signal?: AbortSignal;
   suppressUnauthorized?: boolean;
   suppressReauth?: boolean;
+  suppressAccountPending?: boolean;
 }
 
 function isApiErrorShape(value: unknown): value is ApiError {
@@ -140,6 +151,13 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       ) {
         onReauthRequired?.(parsed.error.message);
       }
+      if (
+        res.status === 403 &&
+        parsed.error.code === 'ACCOUNT_PENDING' &&
+        !options.suppressAccountPending
+      ) {
+        onAccountPending?.();
+      }
       throw new ApiClientError(res.status, parsed.error.code, parsed.error.message);
     }
     const fallbackMessage =
@@ -173,6 +191,9 @@ export function formatApiError(err: unknown): string {
     }
     if (err.code === 'REAUTH_REQUIRED') {
       return 'Recent Google sign-in required for this security-sensitive change (REAUTH_REQUIRED).';
+    }
+    if (err.code === 'ACCOUNT_PENDING') {
+      return 'Your account is waiting for administrator approval.';
     }
     return err.message;
   }
@@ -357,6 +378,17 @@ export const api = {
     const body: RoleChangeRequest = { role };
     return apiRequest<User>(
       `/api/admin/users/${encodeURIComponent(normalizeEmail(email))}/role`,
+      {
+        method: 'PATCH',
+        body,
+      },
+    );
+  },
+
+  setUserApproval(email: string, approvalStatus: ApprovalStatus): Promise<User> {
+    const body: ApprovalChangeRequest = { approval_status: approvalStatus };
+    return apiRequest<User>(
+      `/api/admin/users/${encodeURIComponent(normalizeEmail(email))}/approval`,
       {
         method: 'PATCH',
         body,
