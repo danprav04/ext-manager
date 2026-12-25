@@ -18,6 +18,7 @@ import {
   type CompanionReleaseInput,
   type ComputeSha256Request,
   type ComputeSha256Response,
+  type ExtensionManualPackage,
   type GitHubImportRequest,
   type GitHubImportResult,
   type ItemArtifact,
@@ -199,6 +200,16 @@ export const api = {
   // User Portal Catalog (any signed-in user)
   listUserItems(signal?: AbortSignal): Promise<UserCatalogItem[]> {
     return apiRequest<UserCatalogItem[]>('/api/items', { signal, cache: 'no-store' });
+  },
+
+  getExtensionManualPackage(
+    itemId: string,
+    signal?: AbortSignal,
+  ): Promise<ExtensionManualPackage> {
+    return apiRequest<ExtensionManualPackage>(
+      `/api/items/${encodeURIComponent(itemId)}/manual-package`,
+      { signal, cache: 'no-store' },
+    );
   },
 
   getLatestCompanionRelease(

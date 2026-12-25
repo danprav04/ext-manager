@@ -77,8 +77,10 @@ export async function fetchAllowlistedWithRedirects(
   allowedGithubOwners: readonly string[],
   r2PublicHost: string | null,
   headers: Record<string, string>,
+  options: { method?: 'GET' | 'HEAD'; signal?: AbortSignal } = {},
 ): Promise<{ response: Response; finalUrl: string }> {
   let currentUrl = initialUrl;
+  const method = options.method ?? 'GET';
 
   for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
     if (!validateDownloadHopUrl(currentUrl, hop, allowedGithubOwners, r2PublicHost)) {
@@ -86,9 +88,10 @@ export async function fetchAllowlistedWithRedirects(
     }
 
     const res = await fetch(currentUrl, {
-      method: 'GET',
+      method,
       redirect: 'manual',
       headers,
+      signal: options.signal,
     });
 
     if (res.status >= 300 && res.status < 400) {

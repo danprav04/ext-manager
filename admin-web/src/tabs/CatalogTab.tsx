@@ -4,6 +4,7 @@ import {
   isPlatformWindows,
   type CatalogItemType,
   type CompanionRelease,
+  type ExtensionManualPackage,
   type Platform,
   type UserCatalogItem,
 } from '@extmanager/shared';
@@ -11,8 +12,6 @@ import { api, formatApiError } from '../api';
 import { ExtensionIcon } from '../components/ExtensionIcon';
 import {
   AlertTriangleIcon,
-  CheckIcon,
-  CopyIcon,
   DownloadIcon,
   ExternalLinkIcon,
   LaptopIcon,
@@ -23,7 +22,7 @@ import {
   StoreIcon,
   TerminalIcon,
 } from '../components/Icons';
-import { useToast } from '../components/Toast';
+import { CopyButton, ManualInstallDialog } from '../components/ManualInstallDialog';
 import {
   PLATFORM_LABELS,
   STRATEGY_LABELS,
@@ -36,51 +35,6 @@ import {
   safeHttpsUrl,
   shortenMiddle,
 } from '../utils';
-
-function CopyButton({
-  value,
-  label,
-  compact = false,
-}: {
-  value: string;
-  label: string;
-  compact?: boolean;
-}) {
-  const toast = useToast();
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      toast.error('Unable to copy to clipboard.');
-    }
-  };
-
-  return (
-    <button
-      type="button"
-      className={`btn btn-ghost btn-sm shrink-0 ${compact ? 'px-1.5 min-block-size-[26px]' : 'px-2'}`}
-      onClick={() => void handleCopy()}
-      aria-label={label}
-      title={label}
-    >
-      {copied ? (
-        <>
-          <CheckIcon className="w-3.5 h-3.5 text-[var(--success)]" />
-          {!compact && <span className="text-xs text-[var(--success)]">Copied</span>}
-        </>
-      ) : (
-        <>
-          <CopyIcon className="w-3.5 h-3.5" />
-          {!compact && <span className="text-xs">Copy</span>}
-        </>
-      )}
-    </button>
-  );
-}
 
 function companionFilenameFromUrl(url: string, platform: Platform): string {
   try {
@@ -108,6 +62,12 @@ export function CatalogTab({ onOpenInstallExtension }: CatalogTabProps = {}) {
 
   const [typeFilter, setTypeFilter] = useState<'all' | CatalogItemType>('all');
   const [query, setQuery] = useState('');
+  const [manualTarget, setManualTarget] = useState<UserCatalogItem | null>(null);
+  const [manualPackages, setManualPackages] = useState<Record<string, ExtensionManualPackage>>({});
+
+  const handleManualPackageResolved = useCallback((itemId: string, pkg: ExtensionManualPackage) => {
+    setManualPackages((prev) => ({ ...prev, [itemId]: pkg }));
+  }, []);
 
   const loadItems = useCallback(async (signal?: AbortSignal) => {
     setItemsLoading(true);
@@ -207,6 +167,7 @@ export function CatalogTab({ onOpenInstallExtension }: CatalogTabProps = {}) {
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={() => {
+              setManualPackages({});
               void loadItems();
               void loadCompanion(platform);
             }}
@@ -471,13 +432,23 @@ export function CatalogTab({ onOpenInstallExtension }: CatalogTabProps = {}) {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       {!isCwsUpdateUrl(safeUpdateUrl) ? (
                         <>
-                          <a
-                            href={`/api/extensions/crx/${encodeURIComponent(item.id)}.crx`}
-                            className="btn btn-primary btn-sm"
-                          >
-                            <DownloadIcon className="w-3.5 h-3.5" />
-                            <span>Install in Chrome</span>
-                          </a>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <a
+                              href={`/api/extensions/crx/${encodeURIComponent(item.id)}.crx`}
+                              className="btn btn-primary btn-sm"
+                            >
+                              <DownloadIcon className="w-3.5 h-3.5" />
+                              <span>Install in Chrome</span>
+                            </a>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm shrink-0"
+                              onClick={() => setManualTarget(item)}
+                            >
+                              <DownloadIcon className="w-3.5 h-3.5" />
+                              <span>Manual Install</span>
+                            </button>
+                          </div>
                           {safeUpdateUrl && (
                             <a
                               href={safeUpdateUrl}
@@ -517,7 +488,9 @@ export function CatalogTab({ onOpenInstallExtension }: CatalogTabProps = {}) {
                     </div>
 
                     <p className="m-0 text-[var(--text-muted)] border-t border-[var(--border)] pt-2">
-                      Click <strong>Install in Chrome</strong> for instant 1-click install (requires Chrome Enterprise Core Cloud Allowlist), or install via the <strong>ExtManager Chrome Extension</strong>.
+                      {isCwsUpdateUrl(safeUpdateUrl)
+                        ? 'Install directly from the Chrome Web Store with no organization needed, or via the ExtManager Chrome Extension.'
+                        : 'Click Install in Chrome for instant 1-click install (requires Chrome Enterprise Core Cloud Allowlist), or Manual Install to download the ZIP and load it unpacked yourself without joining an organization.'}
                     </p>
                   </div>
                 ) : (
@@ -678,6 +651,14 @@ export function CatalogTab({ onOpenInstallExtension }: CatalogTabProps = {}) {
           })}
         </div>
       )}
+
+      <ManualInstallDialog
+        item={manualTarget}
+        platform={platform}
+        cachedPackage={manualTarget ? (manualPackages[manualTarget.id] ?? null) : null}
+        onResolved={handleManualPackageResolved}
+        onClose={() => setManualTarget(null)}
+      />
     </section>
   );
 }

@@ -5,6 +5,7 @@ import type {
   CatalogItem,
   CompanionRelease,
   CompanionUpdateTicketPayload,
+  ExtensionManualPackage,
   InstallTicketPayload,
   ItemArtifact,
   MeResponse,
@@ -19,7 +20,7 @@ import type {
   UserSummary,
 } from '@extmanager/shared';
 import { env, exports } from 'cloudflare:workers';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   EXTENSION_SESSION_TTL_SECONDS,
   nowEpochSeconds,
@@ -829,5 +830,269 @@ describe('Phase 2 backend routes', () => {
       .run();
     const cleanup = await runScheduledCleanup(env, now);
     expect(cleanup.purged_tool_tokens).toBe(1);
+  });
+
+  it('resolves manual extension ZIP packages safely via update.xml, CWS, and GitHub API fallback', async () => {
+    await seedUserAndSession({ email: 'admin@example.com', role: 'admin', rawToken: 'adm-1' });
+    await seedUserAndSession({ email: 'alice@example.com', role: 'user', rawToken: 'usr-1' });
+
+    const cwsExtId = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const altExtId = 'cccccccccccccccccccccccccccccccc';
+
+    await workerFetch('/api/admin/items', {
+      method: 'POST',
+      headers: cookieHeaders('adm-1'),
+      body: JSON.stringify({
+        id: EXT_ID_1,
+        type: 'chrome_extension',
+        name: 'AutoDark',
+        version: '1.0.0',
+        update_xml_url: UPDATE_URL,
+        is_public_to_team: false,
+      }),
+    });
+    await workerFetch('/api/admin/items', {
+      method: 'POST',
+      headers: cookieHeaders('adm-1'),
+      body: JSON.stringify({
+        id: cwsExtId,
+        type: 'chrome_extension',
+        name: 'CWS Ext',
+        version: '2.0.0',
+        update_xml_url: 'https://clients2.google.com/service/update2/crx',
+        is_public_to_team: true,
+      }),
+    });
+    await workerFetch('/api/admin/items', {
+      method: 'POST',
+      headers: cookieHeaders('adm-1'),
+      body: JSON.stringify({
+        id: altExtId,
+        type: 'chrome_extension',
+        name: 'Alt Ext',
+        version: '1.0.0',
+        update_xml_url: 'https://github.com/myorg/alt/releases/latest/download/update.xml',
+        is_public_to_team: true,
+      }),
+    });
+    await workerFetch('/api/admin/items', {
+      method: 'POST',
+      headers: cookieHeaders('adm-1'),
+      body: JSON.stringify({
+        id: APP_ID_1,
+        type: 'utility_app',
+        name: 'CLI App',
+      }),
+    });
+
+    // Unauthenticated -> 401
+    expect((await workerFetch(`/api/items/${EXT_ID_1}/manual-package`)).status).toBe(401);
+
+    // Unauthorized user -> 403
+    expect(
+      (
+        await workerFetch(`/api/items/${EXT_ID_1}/manual-package`, {
+          headers: { Cookie: `${SESSION_COOKIE_NAME}=usr-1` },
+        })
+      ).status,
+    ).toBe(403);
+
+    // Utility app -> 400
+    expect(
+      (
+        await workerFetch(`/api/items/${APP_ID_1}/manual-package`, {
+          headers: { Cookie: `${SESSION_COOKIE_NAME}=adm-1` },
+        })
+      ).status,
+    ).toBe(400);
+
+    // Grant access to Alice
+    await workerFetch('/api/admin/access/grant', {
+      method: 'POST',
+      headers: cookieHeaders('adm-1'),
+      body: JSON.stringify({ email: 'alice@example.com', item_ids: [EXT_ID_1] }),
+    });
+
+    const originalFetch = globalThis.fetch;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      // 1) CWS extension: zero outbound fetches
+      fetchSpy.mockClear();
+      const cwsRes = await workerFetch(`/api/items/${cwsExtId}/manual-package`, {
+        headers: { Cookie: `${SESSION_COOKIE_NAME}=usr-1` },
+      });
+      expect(cwsRes.status).toBe(200);
+      expect(cwsRes.headers.get('Cache-Control')).toBe('no-store');
+      const cwsPkg = (await cwsRes.json()) as ExtensionManualPackage;
+      expect(cwsPkg).toMatchObject({
+        item_id: cwsExtId,
+        source: 'cws',
+        download_url: null,
+        cws_url: `https://chromewebstore.google.com/detail/${cwsExtId}`,
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // 2) Fast path via update.xml -> sibling .zip HEAD + SHA256SUMS.txt
+      const expectedZipHash = 'd'.repeat(64);
+      const xmlBody = `<?xml version="1.0" encoding="UTF-8"?>
+<gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">
+  <app appid="${EXT_ID_1}">
+    <updatecheck version="1.2.3" codebase="https://github.com/myorg/myext/releases/download/v1.2.3/myext-1.2.3.crx" />
+  </app>
+</gupdate>`;
+      fetchSpy.mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = init?.method ?? 'GET';
+        if (url === UPDATE_URL) {
+          return new Response(null, {
+            status: 302,
+            headers: {
+              Location: 'https://release-assets.githubusercontent.com/myext-update.xml',
+            },
+          });
+        }
+        if (url === 'https://release-assets.githubusercontent.com/myext-update.xml') {
+          return new Response(xmlBody, { status: 200, headers: { 'Content-Type': 'application/xml' } });
+        }
+        if (
+          url === 'https://github.com/myorg/myext/releases/download/v1.2.3/myext-1.2.3.zip' &&
+          method === 'HEAD'
+        ) {
+          return new Response(null, {
+            status: 200,
+            headers: { 'Content-Type': 'application/zip', 'Content-Length': '4567' },
+          });
+        }
+        if (url === 'https://github.com/myorg/myext/releases/download/v1.2.3/SHA256SUMS.txt') {
+          return new Response(`${expectedZipHash}  myext-1.2.3.zip\n`, { status: 200 });
+        }
+        return new Response('not found', { status: 404 });
+      });
+
+      const zipRes = await workerFetch(`/api/items/${EXT_ID_1}/manual-package`, {
+        headers: { Cookie: `${SESSION_COOKIE_NAME}=usr-1` },
+      });
+      expect(zipRes.status).toBe(200);
+      const zipPkg = (await zipRes.json()) as ExtensionManualPackage;
+      expect(zipPkg).toEqual({
+        item_id: EXT_ID_1,
+        version: '1.2.3',
+        source: 'zip',
+        download_url: 'https://github.com/myorg/myext/releases/download/v1.2.3/myext-1.2.3.zip',
+        filename: 'myext-1.2.3.zip',
+        size_bytes: 4567,
+        sha256: expectedZipHash,
+        release_url: 'https://github.com/myorg/myext/releases/tag/v1.2.3',
+        cws_url: null,
+      });
+
+      // 3) GitHub API fallback picks extension zip instead of companion zip
+      const apiZipHash = 'e'.repeat(64);
+      fetchSpy.mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = init?.method ?? 'GET';
+        if (url === 'https://github.com/myorg/alt/releases/latest/download/update.xml') {
+          return new Response(
+            `<gupdate><app appid="${altExtId}"><updatecheck codebase="https://github.com/myorg/alt/releases/download/v2.1.0/alt.crx" version="2.1.0" /></app></gupdate>`,
+            { status: 200 },
+          );
+        }
+        if (
+          url === 'https://github.com/myorg/alt/releases/download/v2.1.0/alt.zip' &&
+          method === 'HEAD'
+        ) {
+          return new Response(null, { status: 404 });
+        }
+        if (url === 'https://api.github.com/repos/myorg/alt/releases/tags/v2.1.0') {
+          return new Response(
+            JSON.stringify({
+              tag_name: 'v2.1.0',
+              html_url: 'https://github.com/myorg/alt/releases/tag/v2.1.0',
+              assets: [
+                {
+                  name: 'alt-companion-2.1.0-win-x64.zip',
+                  browser_download_url: 'https://github.com/myorg/alt/releases/download/v2.1.0/alt-companion-2.1.0-win-x64.zip',
+                  size: 99999,
+                },
+                {
+                  name: 'alt-extension-2.1.0.zip',
+                  browser_download_url: 'https://github.com/myorg/alt/releases/download/v2.1.0/alt-extension-2.1.0.zip',
+                  size: 12345,
+                },
+                {
+                  name: 'SHA256SUMS.txt',
+                  browser_download_url: 'https://github.com/myorg/alt/releases/download/v2.1.0/SHA256SUMS.txt',
+                  size: 128,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url === 'https://github.com/myorg/alt/releases/download/v2.1.0/SHA256SUMS.txt') {
+          return new Response(`${apiZipHash} *alt-extension-2.1.0.zip\n`, { status: 200 });
+        }
+        return new Response('not found', { status: 404 });
+      });
+
+      const apiRes = await workerFetch(`/api/items/${altExtId}/manual-package`, {
+        headers: { Cookie: `${SESSION_COOKIE_NAME}=usr-1` },
+      });
+      expect(apiRes.status).toBe(200);
+      const apiPkg = (await apiRes.json()) as ExtensionManualPackage;
+      expect(apiPkg).toEqual({
+        item_id: altExtId,
+        version: '2.1.0',
+        source: 'zip',
+        download_url: 'https://github.com/myorg/alt/releases/download/v2.1.0/alt-extension-2.1.0.zip',
+        filename: 'alt-extension-2.1.0.zip',
+        size_bytes: 12345,
+        sha256: apiZipHash,
+        release_url: 'https://github.com/myorg/alt/releases/tag/v2.1.0',
+        cws_url: null,
+      });
+
+      // 4) Untrusted codebase host in update.xml is never returned as download_url, and mismatched appid is ignored
+      fetchSpy.mockImplementation(async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url === 'https://github.com/myorg/alt/releases/latest/download/update.xml') {
+          return new Response(
+            `<gupdate><app appid="${EXT_ID_2}"><updatecheck codebase="https://github.com/myorg/other/releases/download/v1.0.0/other.crx" version="1.0.0" /></app><app appid="${altExtId}"><updatecheck codebase="https://evil.example/payload.crx" version="9.9.9" /></app></gupdate>`,
+            { status: 200 },
+          );
+        }
+        return new Response('not found', { status: 404 });
+      });
+
+      const blockedRes = await workerFetch(`/api/items/${altExtId}/manual-package`, {
+        headers: { Cookie: `${SESSION_COOKIE_NAME}=usr-1` },
+      });
+      expect(blockedRes.status).toBe(200);
+      const blockedPkg = (await blockedRes.json()) as ExtensionManualPackage;
+      expect(blockedPkg.source).toBe('release');
+      expect(blockedPkg.download_url).toBeNull();
+      expect(blockedPkg.release_url).toBe('https://github.com/myorg/alt/releases/latest');
+
+      // Also check extractUpdateCheckInfo directly for entity decoding and mismatched appid
+      const { extractUpdateCheckInfo } = await import('../src/routes/catalog');
+      expect(
+        extractUpdateCheckInfo(
+          `<gupdate><app appid="${EXT_ID_1}"><updatecheck codebase="https://github.com/a/b/releases/download/v1/x.crx?foo=1&amp;bar=2" version="1.0.0"/></app></gupdate>`,
+          EXT_ID_1,
+        ),
+      ).toEqual({
+        codebase: 'https://github.com/a/b/releases/download/v1/x.crx?foo=1&bar=2',
+        version: '1.0.0',
+      });
+      expect(
+        extractUpdateCheckInfo(
+          `<gupdate><app appid="${EXT_ID_2}"><updatecheck codebase="https://github.com/a/b/releases/download/v1/x.crx" version="1.0.0"/></app></gupdate>`,
+          EXT_ID_1,
+        ),
+      ).toEqual({ codebase: null, version: null });
+    } finally {
+      fetchSpy.mockRestore();
+      globalThis.fetch = originalFetch;
+    }
   });
 });

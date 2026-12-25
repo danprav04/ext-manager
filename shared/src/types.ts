@@ -186,6 +186,18 @@ export interface UserCatalogItem {
   has_tool_secrets: boolean;
 }
 
+export interface ExtensionManualPackage {
+  item_id: string;
+  version: string | null;
+  source: 'cws' | 'zip' | 'release' | 'update_xml';
+  download_url: string | null;
+  filename: string | null;
+  size_bytes: number | null;
+  sha256: string | null;
+  release_url: string | null;
+  cws_url: string | null;
+}
+
 export interface CatalogItemInput {
   id: string;
   type: CatalogItemType;

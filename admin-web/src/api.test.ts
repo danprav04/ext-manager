@@ -60,6 +60,28 @@ describe('api client (v2)', () => {
     }
   });
 
+  it('fetches manual extension package metadata with no CSRF header', async () => {
+    const fetchMock = mockFetchResponse(200, {
+      item_id: 'abcdefghijklmnopabcdefghijklmnop',
+      version: '1.0.0',
+      source: 'zip',
+      download_url: 'https://github.com/org/repo/releases/download/v1.0.0/ext.zip',
+      filename: 'ext.zip',
+      size_bytes: 1234,
+      sha256: null,
+      release_url: 'https://github.com/org/repo/releases/tag/v1.0.0',
+      cws_url: null,
+    });
+    await api.getExtensionManualPackage('abcdefghijklmnopabcdefghijklmnop');
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      '/api/items/abcdefghijklmnopabcdefghijklmnop/manual-package',
+    );
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('GET');
+    expect(fetchMock.mock.calls[0]?.[1]?.credentials).toBe('same-origin');
+    expect(fetchMock.mock.calls[0]?.[1]?.cache).toBe('no-store');
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('X-EM-CSRF')).toBeNull();
+  });
+
   it('includes platform query param on companion latest endpoint', async () => {
     const fetchMock = mockFetchResponse(200, { release: null });
     await api.getLatestCompanionRelease('win-x64');

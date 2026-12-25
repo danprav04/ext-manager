@@ -32,7 +32,7 @@ import { validate } from '../lib/validate';
 
 export { fetchAllowlistedWithRedirects, hasRedirectLocationTraversal, validateDownloadHopUrl };
 
-const MAX_CHECKSUM_FILE_BYTES = 1024 * 1024; // 1 MiB
+export const MAX_CHECKSUM_FILE_BYTES = 1024 * 1024; // 1 MiB
 const MAX_HASH_ASSET_BYTES = 512 * 1024 * 1024; // 512 MiB
 const GITHUB_TAG_RE = /^[A-Za-z0-9._+/~-]{1,128}$/;
 

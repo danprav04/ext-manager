@@ -382,17 +382,22 @@ export function InstallExtensionDialog({
             </a>
           </div>
           <p className="m-0 text-xs text-[var(--text-muted)]">
-            Works immediately without enterprise policy or the Chrome Web Store. Download and extract the zip, then:
+            Works immediately without enterprise policy or the Chrome Web Store. Download and extract the zip to a permanent folder, then:
           </p>
-          <ol className="m-0 ps-5 flex flex-col gap-1 text-xs text-[var(--text-secondary)]">
+          <ol className="m-0 ps-5 flex flex-col gap-1.5 text-xs text-[var(--text-secondary)]">
             <li>
-              Open <code className="font-mono">chrome://extensions</code> in Chrome.
+              <span className="inline-flex flex-wrap items-center gap-1.5 align-middle">
+                <span>
+                  Open <code className="font-mono">chrome://extensions</code> in Chrome
+                </span>
+                <CopyButton value="chrome://extensions" label="Copy chrome://extensions URL" compact />
+              </span>
             </li>
             <li>
               Enable <strong>Developer mode</strong> (top-right toggle).
             </li>
             <li>
-              Click <strong>Load unpacked</strong> and select the extracted extension folder.
+              Click <strong>Load unpacked</strong> and select the extracted extension folder (the one containing <code className="font-mono">manifest.json</code>).
             </li>
           </ol>
           <div className="flex justify-end">
