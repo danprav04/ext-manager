@@ -100,7 +100,7 @@ export function CatalogItem({
 
             <div className="shrink-0">
               {isExtension ? (
-                item.status === 'not_installed' && !item.isInPolicy ? (
+                item.status === 'not_installed' ? (
                   <button
                     type="button"
                     onClick={() => onInstantInstallExtension(item)}
@@ -341,6 +341,7 @@ export function CatalogItem({
               {isExtension &&
                 companionConnected &&
                 companionPlatform &&
+                !companionPlatform.startsWith('win-') &&
                 item.status === 'not_installed' &&
                 !item.isInPolicy && (
                   <div className="pt-1">

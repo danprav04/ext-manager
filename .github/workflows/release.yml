@@ -87,6 +87,16 @@ jobs:
           cp "release-assets/extmanager-companion-${COMP_VER}-linux-x64.tar.gz" \
              "release-assets/extmanager-companion-${COMP_VER}-linux-arm64.tar.gz"
 
+          # Inject self-hosted update_url into packaged manifest so Chrome auto-updates
+          # whether force-installed via policy or 1-click installed from the website.
+          node -e '
+            const fs = require("node:fs");
+            const p = "extension/dist/manifest.json";
+            const m = JSON.parse(fs.readFileSync(p, "utf8"));
+            m.update_url = process.argv[1];
+            fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
+          ' "${UPDATE_XML_URL}"
+
           python3 - <<'PY'
           import os, zipfile
           def zip_dir(src, dest):
