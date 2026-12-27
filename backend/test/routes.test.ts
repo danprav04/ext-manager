@@ -55,6 +55,7 @@ async function resetDb(): Promise<void> {
     env.DB.prepare('DELETE FROM item_access'),
     env.DB.prepare('DELETE FROM item_artifacts'),
     env.DB.prepare('DELETE FROM chrome_extension_meta'),
+    env.DB.prepare('DELETE FROM android_app_meta'),
     env.DB.prepare('DELETE FROM catalog_items'),
     env.DB.prepare('DELETE FROM companion_releases'),
     env.DB.prepare('DELETE FROM secrets'),
@@ -1606,6 +1607,288 @@ describe('Phase 2 backend routes', () => {
           })
         ).status,
       ).toBe(200);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('supports android_app CRUD, filters it out of extension sessions, blocks tickets/artifacts, and imports APKs from GitHub', async () => {
+    const adminToken = 'adm-android-tok';
+    const memberWebToken = 'mem-web-tok';
+    const memberExtToken = 'mem-ext-tok';
+    const oldAuthTime = nowEpochSeconds() - 3600;
+    await seedUserAndSession({ email: 'admin@example.com', role: 'admin', client: 'web', rawToken: adminToken });
+    await seedUserAndSession({ email: 'stale-admin@example.com', role: 'admin', client: 'web', rawToken: 'stale-adm', authTime: oldAuthTime });
+    await seedUserAndSession({ email: 'member@example.com', role: 'user', client: 'web', rawToken: memberWebToken });
+    await seedUserAndSession({ email: 'member@example.com', role: 'user', client: 'extension', rawToken: memberExtToken });
+
+    // Seed an extension and utility app too so we can confirm filtering and cross-type rejection
+    const extRes = await workerFetch('/api/admin/items', {
+      method: 'POST',
+      headers: cookieHeaders(adminToken),
+      body: JSON.stringify({
+        id: EXT_ID_1,
+        type: 'chrome_extension',
+        name: 'Test Extension',
+        version: '1.0.0',
+        update_xml_url: UPDATE_URL,
+        is_public_to_team: true,
+      }),
+    });
+    expect(extRes.status).toBe(201);
+
+    // Reject android_app with neither apk_url nor play_store_url
+    const emptyRes = await workerFetch('/api/admin/items', {
+      method: 'POST',
+      headers: cookieHeaders(adminToken),
+      body: JSON.stringify({
+        id: 'empty-android',
+        type: 'android_app',
+        name: 'Empty Android',
+        version: '1.0.0',
+      }),
+    });
+    expect(emptyRes.status).toBe(400);
+
+    // Reject invalid package_name and non-allowlisted apk_url
+    const badPkgRes = await workerFetch('/api/admin/items', {
+      method: 'POST',
+      headers: cookieHeaders(adminToken),
+      body: JSON.stringify({
+        id: 'bad-pkg-app',
+        type: 'android_app',
+        name: 'Bad Pkg',
+        package_name: 'notapackagename',
+        apk_url: 'https://github.com/myorg/app/releases/download/v1.0.0/app.apk',
+      }),
+    });
+    expect(badPkgRes.status).toBe(400);
+
+    const badUrlRes = await workerFetch('/api/admin/items', {
+      method: 'POST',
+      headers: cookieHeaders(adminToken),
+      body: JSON.stringify({
+        id: 'bad-url-app',
+        type: 'android_app',
+        name: 'Bad URL',
+        apk_url: 'https://evil.example.com/app.apk',
+      }),
+    });
+    expect(badUrlRes.status).toBe(400);
+
+    // Reject chrome_extension/utility_app fields on android_app
+    const badFieldRes = await workerFetch('/api/admin/items', {
+      method: 'POST',
+      headers: cookieHeaders(adminToken),
+      body: JSON.stringify({
+        id: 'bad-field-app',
+        type: 'android_app',
+        name: 'Bad Field',
+        apk_url: 'https://github.com/myorg/app/releases/download/v1.0.0/app.apk',
+        update_xml_url: UPDATE_URL,
+      }),
+    });
+    expect(badFieldRes.status).toBe(400);
+
+    // Reject android fields on chrome_extension
+    const extWithAndroidRes = await workerFetch('/api/admin/items', {
+      method: 'POST',
+      headers: cookieHeaders(adminToken),
+      body: JSON.stringify({
+        id: EXT_ID_2,
+        type: 'chrome_extension',
+        name: 'Ext With Android',
+        update_xml_url: UPDATE_URL,
+        apk_url: 'https://github.com/myorg/app/releases/download/v1.0.0/app.apk',
+      }),
+    });
+    expect(extWithAndroidRes.status).toBe(400);
+
+    // Create android_app with APK + Play Store + metadata
+    const apkUrl = 'https://github.com/myorg/manga/releases/download/v1.5.6/build-1.5.6.apk';
+    const playUrl = 'https://play.google.com/store/apps/details?id=com.myorg.manga';
+    const createRes = await workerFetch('/api/admin/items', {
+      method: 'POST',
+      headers: cookieHeaders(adminToken),
+      body: JSON.stringify({
+        id: 'smart-manga',
+        type: 'android_app',
+        name: 'Smart Manga Reader',
+        description: 'Android reader app',
+        version: '1.5.6',
+        package_name: 'com.myorg.manga',
+        apk_url: apkUrl,
+        apk_sha256: VALID_SHA,
+        apk_size_bytes: 12345678,
+        apk_filename: 'build-1.5.6.apk',
+        play_store_url: playUrl,
+        min_android_version: 'Android 10+',
+        is_public_to_team: true,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as CatalogItem;
+    expect(created.type).toBe('android_app');
+    expect(created.package_name).toBe('com.myorg.manga');
+    expect(created.apk_url).toBe(apkUrl);
+    expect(created.apk_sha256).toBe(VALID_SHA);
+    expect(created.apk_size_bytes).toBe(12345678);
+    expect(created.apk_filename).toBe('build-1.5.6.apk');
+    expect(created.play_store_url).toBe(playUrl);
+    expect(created.min_android_version).toBe('Android 10+');
+    expect(created.artifacts).toEqual([]);
+
+    // Play-Store-only android_app also succeeds
+    const playOnlyRes = await workerFetch('/api/admin/items', {
+      method: 'POST',
+      headers: cookieHeaders(adminToken),
+      body: JSON.stringify({
+        id: 'play-only-app',
+        type: 'android_app',
+        name: 'Play Only App',
+        version: '2.0.0',
+        play_store_url: 'https://play.google.com/store/apps/details?id=com.myorg.playonly',
+        is_public_to_team: true,
+      }),
+    });
+    expect(playOnlyRes.status).toBe(201);
+
+    // Partial update preserves untouched android fields
+    const patchRes = await workerFetch('/api/admin/items/smart-manga', {
+      method: 'PUT',
+      headers: cookieHeaders(adminToken),
+      body: JSON.stringify({
+        description: 'Updated Android reader description',
+        min_android_version: 'Android 11+',
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patched = (await patchRes.json()) as CatalogItem;
+    expect(patched.description).toBe('Updated Android reader description');
+    expect(patched.min_android_version).toBe('Android 11+');
+    expect(patched.apk_url).toBe(apkUrl);
+    expect(patched.apk_sha256).toBe(VALID_SHA);
+    expect(patched.play_store_url).toBe(playUrl);
+
+    // Updating apk_url requires fresh auth
+    const staleUpdateRes = await workerFetch('/api/admin/items/smart-manga', {
+      method: 'PUT',
+      headers: cookieHeaders('stale-adm'),
+      body: JSON.stringify({
+        apk_url: 'https://github.com/myorg/manga/releases/download/v1.6.0/build-1.6.0.apk',
+      }),
+    });
+    expect(staleUpdateRes.status).toBe(403);
+
+    // Web session sees android_app items; extension session does NOT!
+    const webItemsRes = await workerFetch('/api/items', {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${memberWebToken}` },
+    });
+    expect(webItemsRes.status).toBe(200);
+    const webItems = (await webItemsRes.json()) as UserCatalogItem[];
+    expect(webItems.some((i) => i.id === 'smart-manga' && i.type === 'android_app')).toBe(true);
+    expect(webItems.some((i) => i.id === EXT_ID_1)).toBe(true);
+
+    const extItemsRes = await workerFetch('/api/items', {
+      headers: { Authorization: `Bearer ${memberExtToken}` },
+    });
+    expect(extItemsRes.status).toBe(200);
+    const extItems = (await extItemsRes.json()) as UserCatalogItem[];
+    expect(extItems.some((i) => i.id === EXT_ID_1)).toBe(true);
+    expect(extItems.some((i) => i.type === 'android_app')).toBe(false);
+
+    // Admin web session also sees android_app items
+    const adminItemsRes = await workerFetch('/api/items', {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+    });
+    const adminItems = (await adminItemsRes.json()) as UserCatalogItem[];
+    expect(adminItems.filter((i) => i.type === 'android_app').length).toBe(2);
+
+    // Install tickets and desktop artifacts are rejected for android_app
+    const ticketRes = await workerFetch('/api/items/smart-manga/install-ticket', {
+      method: 'POST',
+      headers: cookieHeaders(memberWebToken),
+      body: JSON.stringify({ platform: 'linux-x64', op: 'install' }),
+    });
+    expect(ticketRes.status).toBe(400);
+
+    const artifactRes = await workerFetch('/api/admin/items/smart-manga/artifacts/win-x64', {
+      method: 'PUT',
+      headers: cookieHeaders(adminToken),
+      body: JSON.stringify({
+        platform: 'win-x64',
+        strategy: 'single_binary',
+        version: '1.5.6',
+        url: 'https://github.com/myorg/manga/releases/download/v1.5.6/manga.exe',
+        sha256: VALID_SHA,
+        filename: 'manga.exe',
+      }),
+    });
+    expect(artifactRes.status).toBe(400);
+
+    // Public Omaha update.xml excludes android_app
+    const updateXmlRes = await workerFetch('/api/extensions/update.xml');
+    expect(updateXmlRes.status).toBe(200);
+    const xml = await updateXmlRes.text();
+    expect(xml).toContain(EXT_ID_1);
+    expect(xml).not.toContain('smart-manga');
+
+    // Deleting android_app cascades android_app_meta cleanly
+    const delRes = await workerFetch('/api/admin/items/smart-manga', {
+      method: 'DELETE',
+      headers: cookieHeaders(adminToken),
+    });
+    expect(delRes.status).toBe(204);
+    const metaRow = await env.DB.prepare('SELECT item_id FROM android_app_meta WHERE item_id = ?')
+      .bind('smart-manga')
+      .first();
+    expect(metaRow).toBeNull();
+
+    // GitHub importer detects APKs, ignores older.* prefix, and extracts GitHub digest SHA-256
+    const digestHex = 'c'.repeat(64);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async () =>
+      new Response(
+        JSON.stringify({
+          tag_name: 'v1.5.6',
+          html_url: 'https://github.com/myorg/tour/releases/tag/v1.5.6',
+          name: 'Release v1.5.6',
+          body: 'Android release',
+          published_at: '2026-08-11T01:12:01Z',
+          assets: [
+            {
+              name: 'older.build-1.5.1.apk',
+              browser_download_url: 'https://github.com/myorg/tour/releases/download/v1.5.6/older.build-1.5.1.apk',
+              size: 1000,
+              digest: `sha256:${'d'.repeat(64)}`,
+            },
+            {
+              name: 'build-1.5.6.apk',
+              browser_download_url: 'https://github.com/myorg/tour/releases/download/v1.5.6/build-1.5.6.apk',
+              size: 2000,
+              digest: `sha256:${digestHex.toUpperCase()}`,
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    try {
+      const importRes = await workerFetch('/api/admin/github/import', {
+        method: 'POST',
+        headers: cookieHeaders(adminToken),
+        body: JSON.stringify({ repo: 'myorg/tour' }),
+      });
+      expect(importRes.status).toBe(200);
+      const imported = (await importRes.json()) as {
+        suggested_type: string;
+        apk_filename: string;
+        apk_sha256: string;
+        apk_sha256_source: string;
+      };
+      expect(imported.suggested_type).toBe('android_app');
+      expect(imported.apk_filename).toBe('build-1.5.6.apk');
+      expect(imported.apk_sha256).toBe(digestHex);
+      expect(imported.apk_sha256_source).toBe('github_digest');
     } finally {
       fetchSpy.mockRestore();
     }

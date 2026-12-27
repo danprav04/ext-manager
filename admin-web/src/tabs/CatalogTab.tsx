@@ -19,13 +19,16 @@ import {
   PuzzleIcon,
   RefreshIcon,
   SearchIcon,
+  SmartphoneIcon,
   StoreIcon,
   TerminalIcon,
 } from '../components/Icons';
 import { CopyButton, ManualInstallDialog } from '../components/ManualInstallDialog';
 import {
+  ITEM_TYPE_BADGE_CLASSES,
   PLATFORM_LABELS,
   STRATEGY_LABELS,
+  apkFilenameFromUrl,
   buildPackageManagerCommand,
   buildVerifyCommand,
   detectClientPlatform,
@@ -140,7 +143,7 @@ export function CatalogTab({ onOpenInstallExtension }: CatalogTabProps = {}) {
             Team Catalog
           </h2>
           <p className="mt-1 mb-0 text-sm text-[var(--text-muted)]">
-            Approved Chrome extensions and desktop utility tools available to your account. Verify SHA-256 checksums or install via the Companion App.
+            Approved Chrome extensions, desktop utility tools, and Android apps available to your account. Verify SHA-256 checksums or install via the Companion App.
           </p>
         </div>
 
@@ -320,7 +323,7 @@ export function CatalogTab({ onOpenInstallExtension }: CatalogTabProps = {}) {
               className="input ps-9"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search extensions and utility apps…"
+              placeholder="Search extensions, utility apps, and Android apps…"
             />
           </div>
           <div className="sm:w-52">
@@ -336,6 +339,7 @@ export function CatalogTab({ onOpenInstallExtension }: CatalogTabProps = {}) {
               <option value="all">All items ({items.length})</option>
               <option value="chrome_extension">Chrome Extensions</option>
               <option value="utility_app">Utility Apps</option>
+              <option value="android_app">Android Apps</option>
             </select>
           </div>
         </form>
@@ -379,6 +383,10 @@ export function CatalogTab({ onOpenInstallExtension }: CatalogTabProps = {}) {
             const artifact = item.artifacts.find((a) => a.platform === platform);
             const safeArtifactUrl = safeHttpsUrl(artifact?.url);
             const safeUpdateUrl = safeHttpsUrl(item.update_xml_url);
+            const safeApkUrl = safeHttpsUrl(item.apk_url);
+            const safePlayUrl = safeHttpsUrl(item.play_store_url);
+            const apkFilename = item.apk_filename || apkFilenameFromUrl(safeApkUrl) || null;
+            const apkVerifyCmd = apkFilename ? buildVerifyCommand('linux-arm64', apkFilename) : null;
             const pmCommand = artifact ? buildPackageManagerCommand(artifact) : null;
             const verifyCmd = artifact?.filename
               ? buildVerifyCommand(platform, artifact.filename)
@@ -393,11 +401,16 @@ export function CatalogTab({ onOpenInstallExtension }: CatalogTabProps = {}) {
                       <h3 className="m-0 text-base font-semibold text-[var(--text-primary)]">
                         {item.name}
                       </h3>
-                      <span className={`badge ${item.type === 'chrome_extension' ? 'badge-brand' : 'badge-success'}`}>
+                      <span className={`badge ${ITEM_TYPE_BADGE_CLASSES[item.type]}`}>
                         {item.type === 'chrome_extension' ? (
                           <>
                             <PuzzleIcon className="w-3 h-3" />
                             <span>Extension</span>
+                          </>
+                        ) : item.type === 'android_app' ? (
+                          <>
+                            <SmartphoneIcon className="w-3 h-3" />
+                            <span>Android app</span>
                           </>
                         ) : (
                           <>
@@ -408,6 +421,9 @@ export function CatalogTab({ onOpenInstallExtension }: CatalogTabProps = {}) {
                       </span>
                       {item.version && (
                         <code className="badge font-mono">v{item.version}</code>
+                      )}
+                      {item.type === 'android_app' && item.min_android_version && (
+                        <span className="badge text-[10px]">{item.min_android_version}</span>
                       )}
                       <span className="badge text-[10px]">{item.access}</span>
                     </div>
@@ -492,6 +508,94 @@ export function CatalogTab({ onOpenInstallExtension }: CatalogTabProps = {}) {
                         ? 'Install directly from the Chrome Web Store with no organization needed, or via the ExtManager Chrome Extension.'
                         : 'Click Install in Chrome for instant 1-click install (requires Chrome Enterprise Core Cloud Allowlist), or Manual Install to download the ZIP and load it unpacked yourself without joining an organization.'}
                     </p>
+                  </div>
+                ) : item.type === 'android_app' ? (
+                  <div className="surface-subtle p-3.5 flex flex-col gap-2.5 text-xs mt-auto">
+                    {item.package_name && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[var(--text-muted)] font-semibold">Package ID</span>
+                        <div className="inline-flex items-center gap-1 min-w-0">
+                          <code className="font-mono text-[var(--text-primary)] truncate" title={item.package_name}>
+                            {item.package_name}
+                          </code>
+                          <CopyButton value={item.package_name} label={`Copy package ID for ${item.name}`} compact />
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {safeApkUrl && (
+                          <a
+                            href={safeApkUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn btn-primary btn-sm"
+                          >
+                            <DownloadIcon className="w-3.5 h-3.5" />
+                            <span>
+                              Download APK
+                              {item.apk_size_bytes ? ` (${formatBytes(item.apk_size_bytes)})` : ''}
+                            </span>
+                          </a>
+                        )}
+                        {safePlayUrl && (
+                          <a
+                            href={safePlayUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className={`btn btn-sm ${safeApkUrl ? 'btn-secondary' : 'btn-primary'}`}
+                          >
+                            <ExternalLinkIcon className="w-3.5 h-3.5" />
+                            <span>Open in Google Play</span>
+                          </a>
+                        )}
+                      </div>
+                      {!safeApkUrl && !safePlayUrl && (
+                        <span className="text-[var(--text-muted)]">No download link configured.</span>
+                      )}
+                    </div>
+
+                    {item.apk_sha256 && (
+                      <div className="code-copy-box">
+                        <span className="text-[var(--text-muted)] font-semibold shrink-0">SHA-256:</span>
+                        <code className="font-mono">{item.apk_sha256}</code>
+                        <CopyButton
+                          value={item.apk_sha256}
+                          label={`Copy SHA-256 for ${item.name}`}
+                          compact
+                        />
+                      </div>
+                    )}
+
+                    {safeApkUrl && (
+                      <details className="border-t border-[var(--border)] pt-2">
+                        <summary className="cursor-pointer font-medium text-[var(--brand)] select-none inline-flex items-center gap-1">
+                          <SmartphoneIcon className="w-3.5 h-3.5" />
+                          <span>Verify &amp; Install on Android</span>
+                        </summary>
+                        <div className="mt-2 flex flex-col gap-2">
+                          <p className="m-0 text-[var(--text-muted)]">
+                            Open this page on your Android phone, tap <strong>Download APK</strong>, then open the downloaded file. If prompted, allow your browser to install unknown apps.
+                          </p>
+                          {apkVerifyCmd && item.apk_sha256 && (
+                            <div>
+                              <div className="text-[var(--text-muted)] mb-1">
+                                Verify checksum (desktop or Termux):
+                              </div>
+                              <div className="code-copy-box">
+                                <code className="font-mono">{apkVerifyCmd}</code>
+                                <CopyButton
+                                  value={apkVerifyCmd}
+                                  label={`Copy verification command for ${item.name}`}
+                                  compact
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </details>
+                    )}
                   </div>
                 ) : (
                   <div className="surface-subtle p-3.5 flex flex-col gap-2.5 text-xs mt-auto">

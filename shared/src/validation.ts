@@ -23,6 +23,8 @@ export const WINGET_ID_RE = /^[A-Za-z0-9][A-Za-z0-9.+_-]{1,127}$/;
 export const FLATPAK_ID_RE = /^[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*){2,}$/;
 export const APT_PKG_RE = /^[a-z0-9][a-z0-9+.-]{1,127}$/;
 export const PM_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9.+:~_-]{0,63}$/;
+export const ANDROID_PACKAGE_NAME_RE = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/;
+export const MIN_ANDROID_VERSION_RE = /^[A-Za-z0-9.+ -]{1,32}$/;
 export const GITHUB_OWNER_RE = /^[a-z0-9](?:[a-z0-9-]{0,38})$/i;
 export const GITHUB_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
 
@@ -286,6 +288,14 @@ export function isValidPackageId(kind: PackageManagerKind, id: unknown): id is s
 
 export function isValidDebPackageName(name: unknown): name is string {
   return typeof name === 'string' && APT_PKG_RE.test(name);
+}
+
+export function isValidAndroidPackageName(name: unknown): name is string {
+  return typeof name === 'string' && name.length <= 150 && ANDROID_PACKAGE_NAME_RE.test(name);
+}
+
+export function isValidMinAndroidVersion(val: unknown): val is string {
+  return typeof val === 'string' && val.trim().length > 0 && MIN_ANDROID_VERSION_RE.test(val.trim());
 }
 
 export function isPlatformWindows(p: Platform): boolean {

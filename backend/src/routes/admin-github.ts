@@ -40,6 +40,7 @@ interface GitHubReleaseAsset {
   name: string;
   browser_download_url: string;
   size: number;
+  digest?: string | null;
 }
 
 interface GitHubReleasePayload {
@@ -343,6 +344,14 @@ adminGithubRoutes.post('/import', validate('json', githubImportSchema), async (c
   let updateXmlUrl: string | null = null;
   let crxUrl: string | null = null;
   let hasExtensionSignal = false;
+  const apkCandidates: Array<{
+    filename: string;
+    url: string;
+    size_bytes: number;
+    sha256: string | null;
+    sha256_source: 'checksums_file' | 'github_digest' | 'none';
+    score: number;
+  }> = [];
   const classifiedAssets: ImportedGitHubAsset[] = [];
 
   for (const a of assets) {
@@ -362,7 +371,34 @@ adminGithubRoutes.post('/import', validate('json', githubImportSchema), async (c
     }
 
     const detected = classifyGitHubAsset(a.name);
-    const sha256 = checksumMap.get(a.name) ?? null;
+    const checksumSha = checksumMap.get(a.name) ?? null;
+    const digestMatch =
+      typeof a.digest === 'string' ? /^sha256:([0-9a-fA-F]{64})$/i.exec(a.digest.trim()) : null;
+    const githubDigestSha = digestMatch?.[1] ? digestMatch[1].toLowerCase() : null;
+    const sha256 = checksumSha ?? githubDigestSha;
+    const sha256_source: ImportedGitHubAsset['sha256_source'] = checksumSha
+      ? 'checksums_file'
+      : githubDigestSha
+        ? 'github_digest'
+        : 'none';
+
+    if (lower.endsWith('.apk')) {
+      let score = 10;
+      if (/(?:^|[._-])(?:older|old|legacy|archive|prev|previous|debug|unsigned|test)(?:[._-]|$)/i.test(lower)) {
+        score -= 50;
+      }
+      if (/universal/i.test(lower)) score += 15;
+      if (/release/i.test(lower)) score += 10;
+      if (/arm64/i.test(lower)) score += 8;
+      apkCandidates.push({
+        filename: a.name,
+        url: a.browser_download_url,
+        size_bytes: a.size,
+        sha256,
+        sha256_source,
+        score,
+      });
+    }
 
     classifiedAssets.push({
       filename: a.name,
@@ -370,11 +406,18 @@ adminGithubRoutes.post('/import', validate('json', githubImportSchema), async (c
       size_bytes: a.size,
       ...detected,
       sha256,
-      sha256_source: sha256 ? 'checksums_file' : 'none',
+      sha256_source,
     });
   }
 
-  const suggestedType: CatalogItemType = hasExtensionSignal ? 'chrome_extension' : 'utility_app';
+  apkCandidates.sort((a, b) => b.score - a.score);
+  const bestApk = apkCandidates[0] ?? null;
+
+  const suggestedType: CatalogItemType = hasExtensionSignal
+    ? 'chrome_extension'
+    : bestApk
+      ? 'android_app'
+      : 'utility_app';
   const cleanedTag = (release.tag_name ?? '').replace(/^v/i, '');
   const suggestedVersion = isValidSemver(cleanedTag) ? cleanedTag : '0.0.0';
 
@@ -389,6 +432,11 @@ adminGithubRoutes.post('/import', validate('json', githubImportSchema), async (c
     suggested_description: (release.body ?? '').slice(0, 2000),
     update_xml_url: updateXmlUrl,
     crx_url: crxUrl,
+    apk_url: bestApk?.url ?? null,
+    apk_filename: bestApk?.filename ?? null,
+    apk_size_bytes: bestApk?.size_bytes ?? null,
+    apk_sha256: bestApk?.sha256 ?? null,
+    apk_sha256_source: bestApk?.sha256_source ?? 'none',
     checksums_file: checksumsFile,
     assets: classifiedAssets,
   };

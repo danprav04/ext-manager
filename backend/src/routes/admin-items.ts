@@ -1,12 +1,17 @@
-import type { CatalogItem, ItemArtifact, ItemArtifactInput } from '@extmanager/shared';
+import type { CatalogItem, CatalogItemType, ItemArtifact, ItemArtifactInput } from '@extmanager/shared';
 import {
   isAllowedDownloadUrl,
   isAllowedUpdateUrl,
+  isSafeFilename,
   isSafeHttpsUrl,
+  isValidAndroidPackageName,
   isValidAnyItemId,
   isValidItemId,
+  isValidMinAndroidVersion,
   isValidSemver,
+  isValidSha256,
   ITEM_TYPES,
+  MAX_ARTIFACT_SIZE_BYTES,
   PLATFORMS,
 } from '@extmanager/shared';
 import { Hono } from 'hono';
@@ -33,7 +38,7 @@ import { assertFreshAuth, requireFreshAuth } from '../middleware/reauth';
 
 interface CatalogItemJoinRow {
   id: string;
-  type: 'chrome_extension' | 'utility_app';
+  type: CatalogItemType;
   name: string;
   description: string;
   version: string;
@@ -41,6 +46,13 @@ interface CatalogItemJoinRow {
   homepage_url: string | null;
   update_xml_url: string | null;
   crx_url: string | null;
+  package_name: string | null;
+  apk_url: string | null;
+  apk_sha256: string | null;
+  apk_size_bytes: number | null;
+  apk_filename: string | null;
+  play_store_url: string | null;
+  min_android_version: string | null;
   is_active: number;
   is_public_to_team: number;
   allow_downgrade: number;
@@ -62,6 +74,93 @@ const safeHttpsUrlSchema = z
   .refine(isSafeHttpsUrl, 'Must be a valid https URL without credentials')
   .nullable();
 
+const androidFieldsSchema = {
+  package_name: z.string().trim().max(150).nullable().optional(),
+  apk_url: z.string().max(2048).nullable().optional(),
+  apk_sha256: z.string().max(64).nullable().optional(),
+  apk_size_bytes: z.number().int().min(1).max(MAX_ARTIFACT_SIZE_BYTES).nullable().optional(),
+  apk_filename: z.string().trim().max(200).nullable().optional(),
+  play_store_url: safeHttpsUrlSchema.optional(),
+  min_android_version: z.string().trim().max(32).nullable().optional(),
+};
+
+const ANDROID_FIELD_KEYS = [
+  'package_name',
+  'apk_url',
+  'apk_sha256',
+  'apk_size_bytes',
+  'apk_filename',
+  'play_store_url',
+  'min_android_version',
+] as const;
+
+function hasAnyNonNullAndroidField(obj: Record<string, unknown>): boolean {
+  return ANDROID_FIELD_KEYS.some((k) => obj[k] !== undefined && obj[k] !== null);
+}
+
+interface AndroidMetaValues {
+  package_name: string | null;
+  apk_url: string | null;
+  apk_sha256: string | null;
+  apk_size_bytes: number | null;
+  apk_filename: string | null;
+  play_store_url: string | null;
+  min_android_version: string | null;
+}
+
+function validateAndroidMeta(
+  meta: AndroidMetaValues,
+  allowedGithubOwners: readonly string[],
+  r2PublicHost: string | null,
+): void {
+  if (!meta.apk_url && !meta.play_store_url) {
+    throw new AppError(
+      400,
+      'VALIDATION_FAILED',
+      'At least one of apk_url or play_store_url is required for android_app',
+    );
+  }
+  if (meta.package_name !== null && !isValidAndroidPackageName(meta.package_name)) {
+    throw new AppError(
+      400,
+      'VALIDATION_FAILED',
+      'package_name must be a valid Android applicationId (e.g. com.example.app)',
+    );
+  }
+  if (
+    meta.apk_url !== null &&
+    (hasRawPathTraversal(meta.apk_url) ||
+      !isAllowedDownloadUrl(meta.apk_url, {
+        allowedGithubOwners,
+        r2PublicHost,
+        allowCwsUpdateUrl: false,
+      }))
+  ) {
+    throw new AppError(400, 'VALIDATION_FAILED', 'Valid allowlisted apk_url is required');
+  }
+  if (meta.apk_sha256 !== null && !isValidSha256(meta.apk_sha256)) {
+    throw new AppError(
+      400,
+      'VALIDATION_FAILED',
+      'apk_sha256 must be a 64-character lowercase hex digest',
+    );
+  }
+  if (meta.apk_filename !== null && !isSafeFilename(meta.apk_filename)) {
+    throw new AppError(
+      400,
+      'VALIDATION_FAILED',
+      'apk_filename contains forbidden characters or path separators',
+    );
+  }
+  if (meta.min_android_version !== null && !isValidMinAndroidVersion(meta.min_android_version)) {
+    throw new AppError(
+      400,
+      'VALIDATION_FAILED',
+      'min_android_version must be 1–32 alphanumeric characters (plus ., +, -, spaces)',
+    );
+  }
+}
+
 const catalogItemCreateSchema = z.object({
   id: z.string().min(1).max(64),
   type: z.enum(ITEM_TYPES),
@@ -72,6 +171,7 @@ const catalogItemCreateSchema = z.object({
   homepage_url: safeHttpsUrlSchema.optional().default(null),
   update_xml_url: z.string().max(2048).nullable().optional(),
   crx_url: z.string().max(2048).nullable().optional(),
+  ...androidFieldsSchema,
   is_active: z.boolean().optional().default(true),
   is_public_to_team: z.boolean().optional().default(false),
   allow_downgrade: z.boolean().optional().default(false),
@@ -86,11 +186,22 @@ const catalogItemUpdateSchema = z.object({
   homepage_url: safeHttpsUrlSchema.optional(),
   update_xml_url: z.string().max(2048).nullable().optional(),
   crx_url: z.string().max(2048).nullable().optional(),
+  ...androidFieldsSchema,
   is_active: z.boolean().optional(),
   is_public_to_team: z.boolean().optional(),
   allow_downgrade: z.boolean().optional(),
   artifacts: z.array(z.unknown()).max(PLATFORMS.length).optional(),
 });
+
+const ITEM_SELECT_SQL = `SELECT ci.id, ci.type, ci.name, ci.description, ci.version, ci.icon_url, ci.homepage_url,
+       cm.update_xml_url, cm.crx_url,
+       am.package_name, am.apk_url, am.apk_sha256, am.apk_size_bytes, am.apk_filename,
+       am.play_store_url, am.min_android_version,
+       ci.is_active, ci.is_public_to_team, ci.allow_downgrade,
+       ci.created_at, ci.updated_at
+FROM catalog_items ci
+LEFT JOIN chrome_extension_meta cm ON cm.item_id = ci.id
+LEFT JOIN android_app_meta am ON am.item_id = ci.id`;
 
 function toCatalogItem(row: CatalogItemJoinRow, artifacts: ItemArtifact[]): CatalogItem {
   return {
@@ -103,6 +214,13 @@ function toCatalogItem(row: CatalogItemJoinRow, artifacts: ItemArtifact[]): Cata
     homepage_url: row.homepage_url,
     update_xml_url: row.type === 'chrome_extension' ? (row.update_xml_url ?? null) : null,
     crx_url: row.type === 'chrome_extension' ? (row.crx_url ?? null) : null,
+    package_name: row.type === 'android_app' ? (row.package_name ?? null) : null,
+    apk_url: row.type === 'android_app' ? (row.apk_url ?? null) : null,
+    apk_sha256: row.type === 'android_app' ? (row.apk_sha256 ?? null) : null,
+    apk_size_bytes: row.type === 'android_app' ? (row.apk_size_bytes ?? null) : null,
+    apk_filename: row.type === 'android_app' ? (row.apk_filename ?? null) : null,
+    play_store_url: row.type === 'android_app' ? (row.play_store_url ?? null) : null,
+    min_android_version: row.type === 'android_app' ? (row.min_android_version ?? null) : null,
     is_active: row.is_active === 1,
     is_public_to_team: row.is_public_to_team === 1,
     allow_downgrade: row.allow_downgrade === 1,
@@ -198,11 +316,7 @@ export const adminItemRoutes = new Hono<AppEnv>();
 adminItemRoutes.get('/', async (c) => {
   const [{ results: itemRows }, { results: artifactRows }] = await Promise.all([
     c.env.DB.prepare(
-      `SELECT ci.id, ci.type, ci.name, ci.description, ci.version, ci.icon_url, ci.homepage_url,
-              cm.update_xml_url, cm.crx_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade,
-              ci.created_at, ci.updated_at
-       FROM catalog_items ci
-       LEFT JOIN chrome_extension_meta cm ON cm.item_id = ci.id
+      `${ITEM_SELECT_SQL}
        ORDER BY ci.name COLLATE NOCASE ASC, ci.id ASC`,
     ).all<CatalogItemJoinRow>(),
     c.env.DB.prepare(
@@ -240,7 +354,9 @@ adminItemRoutes.post('/', validate('json', catalogItemCreateSchema), async (c) =
       'VALIDATION_FAILED',
       input.type === 'chrome_extension'
         ? 'Chrome extension id must match ^[a-p]{32}$'
-        : 'Utility app id must match ^[a-z0-9][a-z0-9-]{1,62}$ and not be reserved',
+        : input.type === 'android_app'
+          ? 'Android app id must match ^[a-z0-9][a-z0-9-]{1,62}$ and not be reserved'
+          : 'Utility app id must match ^[a-z0-9][a-z0-9-]{1,62}$ and not be reserved',
     );
   }
 
@@ -250,10 +366,14 @@ adminItemRoutes.post('/', validate('json', catalogItemCreateSchema), async (c) =
   let validatedArtifacts: ValidatedArtifact[] = [];
   let updateXmlUrl: string | null = null;
   let crxUrl: string | null = null;
+  let androidMeta: AndroidMetaValues | null = null;
 
   if (input.type === 'chrome_extension') {
     if (input.artifacts && input.artifacts.length > 0) {
       throw new AppError(400, 'VALIDATION_FAILED', 'artifacts are not allowed for chrome_extension items');
+    }
+    if (hasAnyNonNullAndroidField(input)) {
+      throw new AppError(400, 'VALIDATION_FAILED', 'Android app fields must be omitted for chrome_extension items');
     }
     if (
       !input.update_xml_url ||
@@ -276,12 +396,35 @@ adminItemRoutes.post('/', validate('json', catalogItemCreateSchema), async (c) =
       }
       crxUrl = input.crx_url;
     }
+  } else if (input.type === 'android_app') {
+    if (input.artifacts && input.artifacts.length > 0) {
+      throw new AppError(400, 'VALIDATION_FAILED', 'artifacts are not allowed for android_app items');
+    }
+    if (input.update_xml_url !== undefined && input.update_xml_url !== null) {
+      throw new AppError(400, 'VALIDATION_FAILED', 'update_xml_url must be omitted for android_app items');
+    }
+    if (input.crx_url !== undefined && input.crx_url !== null) {
+      throw new AppError(400, 'VALIDATION_FAILED', 'crx_url must be omitted for android_app items');
+    }
+    androidMeta = {
+      package_name: input.package_name || null,
+      apk_url: input.apk_url || null,
+      apk_sha256: input.apk_sha256 || null,
+      apk_size_bytes: input.apk_size_bytes ?? null,
+      apk_filename: input.apk_filename || null,
+      play_store_url: input.play_store_url || null,
+      min_android_version: input.min_android_version || null,
+    };
+    validateAndroidMeta(androidMeta, allowedGithubOwners, r2PublicHost);
   } else {
     if (input.update_xml_url !== undefined && input.update_xml_url !== null) {
       throw new AppError(400, 'VALIDATION_FAILED', 'update_xml_url must be omitted for utility_app items');
     }
     if (input.crx_url !== undefined && input.crx_url !== null) {
       throw new AppError(400, 'VALIDATION_FAILED', 'crx_url must be omitted for utility_app items');
+    }
+    if (hasAnyNonNullAndroidField(input)) {
+      throw new AppError(400, 'VALIDATION_FAILED', 'Android app fields must be omitted for utility_app items');
     }
     if (input.artifacts && input.artifacts.length > 0) {
       assertFreshAuth(c);
@@ -316,6 +459,24 @@ adminItemRoutes.post('/', validate('json', catalogItemCreateSchema), async (c) =
         `INSERT INTO chrome_extension_meta (item_id, update_xml_url, crx_url) VALUES (?, ?, ?)`,
       ).bind(input.id, updateXmlUrl, crxUrl),
     );
+  } else if (input.type === 'android_app' && androidMeta) {
+    statements.push(
+      c.env.DB.prepare(
+        `INSERT INTO android_app_meta (
+           item_id, package_name, apk_url, apk_sha256, apk_size_bytes, apk_filename,
+           play_store_url, min_android_version
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        input.id,
+        androidMeta.package_name,
+        androidMeta.apk_url,
+        androidMeta.apk_sha256,
+        androidMeta.apk_size_bytes,
+        androidMeta.apk_filename,
+        androidMeta.play_store_url,
+        androidMeta.min_android_version,
+      ),
+    );
   }
   for (const artifact of validatedArtifacts) {
     statements.push(artifactUpsertStatement(c.env.DB, input.id, artifact, actor.email, now));
@@ -340,14 +501,7 @@ adminItemRoutes.post('/', validate('json', catalogItemCreateSchema), async (c) =
     )
       .bind(input.id)
       .all<ItemArtifactRow>(),
-    c.env.DB.prepare(
-      `SELECT ci.id, ci.type, ci.name, ci.description, ci.version, ci.icon_url, ci.homepage_url,
-              cm.update_xml_url, cm.crx_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade,
-              ci.created_at, ci.updated_at
-       FROM catalog_items ci
-       LEFT JOIN chrome_extension_meta cm ON cm.item_id = ci.id
-       WHERE ci.id = ?`,
-    )
+    c.env.DB.prepare(`${ITEM_SELECT_SQL} WHERE ci.id = ?`)
       .bind(input.id)
       .first<CatalogItemJoinRow>(),
   ]);
@@ -398,20 +552,16 @@ adminItemRoutes.put(
     if (
       patch.update_xml_url !== undefined ||
       patch.crx_url !== undefined ||
+      patch.apk_url !== undefined ||
+      patch.apk_sha256 !== undefined ||
+      patch.play_store_url !== undefined ||
       patch.allow_downgrade !== undefined ||
       (patch.artifacts && patch.artifacts.length > 0)
     ) {
       assertFreshAuth(c);
     }
 
-    const existing = await c.env.DB.prepare(
-      `SELECT ci.id, ci.type, ci.name, ci.description, ci.version, ci.icon_url, ci.homepage_url,
-              cm.update_xml_url, cm.crx_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade,
-              ci.created_at, ci.updated_at
-       FROM catalog_items ci
-       LEFT JOIN chrome_extension_meta cm ON cm.item_id = ci.id
-       WHERE ci.id = ?`,
-    )
+    const existing = await c.env.DB.prepare(`${ITEM_SELECT_SQL} WHERE ci.id = ?`)
       .bind(id)
       .first<CatalogItemJoinRow>();
 
@@ -424,11 +574,15 @@ adminItemRoutes.put(
 
     let nextUpdateXmlUrl = existing.update_xml_url;
     let nextCrxUrl = existing.crx_url;
+    let nextAndroidMeta: AndroidMetaValues | null = null;
     let validatedArtifacts: ValidatedArtifact[] = [];
 
     if (existing.type === 'chrome_extension') {
       if (patch.artifacts && patch.artifacts.length > 0) {
         throw new AppError(400, 'VALIDATION_FAILED', 'artifacts are not allowed for chrome_extension items');
+      }
+      if (hasAnyNonNullAndroidField(patch)) {
+        throw new AppError(400, 'VALIDATION_FAILED', 'Android app fields must be omitted for chrome_extension items');
       }
       if (patch.update_xml_url !== undefined) {
         if (
@@ -457,12 +611,50 @@ adminItemRoutes.put(
           nextCrxUrl = patch.crx_url;
         }
       }
+    } else if (existing.type === 'android_app') {
+      if (patch.artifacts && patch.artifacts.length > 0) {
+        throw new AppError(400, 'VALIDATION_FAILED', 'artifacts are not allowed for android_app items');
+      }
+      if (patch.update_xml_url !== undefined && patch.update_xml_url !== null) {
+        throw new AppError(400, 'VALIDATION_FAILED', 'update_xml_url must be omitted for android_app items');
+      }
+      if (patch.crx_url !== undefined && patch.crx_url !== null) {
+        throw new AppError(400, 'VALIDATION_FAILED', 'crx_url must be omitted for android_app items');
+      }
+      const anyAndroidTouched = ANDROID_FIELD_KEYS.some((k) => patch[k] !== undefined);
+      if (anyAndroidTouched) {
+        nextAndroidMeta = {
+          package_name:
+            patch.package_name !== undefined ? patch.package_name || null : existing.package_name,
+          apk_url: patch.apk_url !== undefined ? patch.apk_url || null : existing.apk_url,
+          apk_sha256:
+            patch.apk_sha256 !== undefined ? patch.apk_sha256 || null : existing.apk_sha256,
+          apk_size_bytes:
+            patch.apk_size_bytes !== undefined
+              ? (patch.apk_size_bytes ?? null)
+              : existing.apk_size_bytes,
+          apk_filename:
+            patch.apk_filename !== undefined ? patch.apk_filename || null : existing.apk_filename,
+          play_store_url:
+            patch.play_store_url !== undefined
+              ? patch.play_store_url || null
+              : existing.play_store_url,
+          min_android_version:
+            patch.min_android_version !== undefined
+              ? patch.min_android_version || null
+              : existing.min_android_version,
+        };
+        validateAndroidMeta(nextAndroidMeta, allowedGithubOwners, r2PublicHost);
+      }
     } else {
       if (patch.update_xml_url !== undefined && patch.update_xml_url !== null) {
         throw new AppError(400, 'VALIDATION_FAILED', 'update_xml_url must be omitted for utility_app items');
       }
       if (patch.crx_url !== undefined && patch.crx_url !== null) {
         throw new AppError(400, 'VALIDATION_FAILED', 'crx_url must be omitted for utility_app items');
+      }
+      if (hasAnyNonNullAndroidField(patch)) {
+        throw new AppError(400, 'VALIDATION_FAILED', 'Android app fields must be omitted for utility_app items');
       }
       if (patch.artifacts && patch.artifacts.length > 0) {
         validatedArtifacts = validateArtifactsArray(patch.artifacts, c.env);
@@ -503,6 +695,32 @@ adminItemRoutes.put(
              crx_url = excluded.crx_url`,
         ).bind(id, nextUpdateXmlUrl, nextCrxUrl),
       );
+    } else if (existing.type === 'android_app' && nextAndroidMeta) {
+      statements.push(
+        c.env.DB.prepare(
+          `INSERT INTO android_app_meta (
+             item_id, package_name, apk_url, apk_sha256, apk_size_bytes, apk_filename,
+             play_store_url, min_android_version
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(item_id) DO UPDATE SET
+             package_name = excluded.package_name,
+             apk_url = excluded.apk_url,
+             apk_sha256 = excluded.apk_sha256,
+             apk_size_bytes = excluded.apk_size_bytes,
+             apk_filename = excluded.apk_filename,
+             play_store_url = excluded.play_store_url,
+             min_android_version = excluded.min_android_version`,
+        ).bind(
+          id,
+          nextAndroidMeta.package_name,
+          nextAndroidMeta.apk_url,
+          nextAndroidMeta.apk_sha256,
+          nextAndroidMeta.apk_size_bytes,
+          nextAndroidMeta.apk_filename,
+          nextAndroidMeta.play_store_url,
+          nextAndroidMeta.min_android_version,
+        ),
+      );
     }
     for (const artifact of validatedArtifacts) {
       statements.push(artifactUpsertStatement(c.env.DB, id, artifact, actor.email, now));
@@ -520,14 +738,7 @@ adminItemRoutes.put(
       )
         .bind(id)
         .all<ItemArtifactRow>(),
-      c.env.DB.prepare(
-        `SELECT ci.id, ci.type, ci.name, ci.description, ci.version, ci.icon_url, ci.homepage_url,
-                cm.update_xml_url, cm.crx_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade,
-                ci.created_at, ci.updated_at
-         FROM catalog_items ci
-         LEFT JOIN chrome_extension_meta cm ON cm.item_id = ci.id
-         WHERE ci.id = ?`,
-      )
+      c.env.DB.prepare(`${ITEM_SELECT_SQL} WHERE ci.id = ?`)
         .bind(id)
         .first<CatalogItemJoinRow>(),
     ]);
@@ -572,10 +783,10 @@ adminItemRoutes.delete('/:id', validate('param', itemIdParamSchema), async (c) =
 
   const existing = await c.env.DB.prepare(`SELECT type FROM catalog_items WHERE id = ?`)
     .bind(id)
-    .first<{ type: 'chrome_extension' | 'utility_app' }>();
+    .first<{ type: CatalogItemType }>();
 
   // Atomic batch: delete scoped secrets & tool_tokens if item exists, then delete catalog_item
-  // (FK ON DELETE CASCADE removes chrome_extension_meta, item_artifacts, and item_access).
+  // (FK ON DELETE CASCADE removes chrome_extension_meta, android_app_meta, item_artifacts, and item_access).
   const [secretsRes, tokensRes, itemRes] = await c.env.DB.batch([
     c.env.DB.prepare(
       `DELETE FROM secrets WHERE scope = ? AND EXISTS (SELECT 1 FROM catalog_items WHERE id = ?)`,
@@ -629,7 +840,7 @@ adminItemRoutes.put(
       `SELECT id, type FROM catalog_items WHERE id = ?`,
     )
       .bind(id)
-      .first<{ id: string; type: 'chrome_extension' | 'utility_app' }>();
+      .first<{ id: string; type: CatalogItemType }>();
 
     if (!item) {
       throw new AppError(404, 'NOT_FOUND', `Catalog item ${id} not found`);

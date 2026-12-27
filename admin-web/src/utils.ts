@@ -8,6 +8,7 @@ import {
   isValidExtensionId,
   type AuditAction,
   type AuditTargetType,
+  type CatalogItemType,
   type InstallStrategy,
   type ItemArtifact,
   type Platform,
@@ -29,6 +30,41 @@ export {
   getInitials,
   safeHttpsUrl,
 };
+
+export const ITEM_TYPE_LABELS: Record<CatalogItemType, string> = {
+  chrome_extension: 'Chrome Extension',
+  utility_app: 'Utility App',
+  android_app: 'Android App',
+};
+
+export const ITEM_TYPE_SHORT_LABELS: Record<CatalogItemType, string> = {
+  chrome_extension: 'ext',
+  utility_app: 'app',
+  android_app: 'apk',
+};
+
+export const ITEM_TYPE_BADGE_CLASSES: Record<CatalogItemType, string> = {
+  chrome_extension: 'badge-brand',
+  utility_app: 'badge-success',
+  android_app: 'badge-info',
+};
+
+export function apkFilenameFromUrl(url: string | null | undefined): string | null {
+  const safe = safeHttpsUrl(url);
+  if (!safe) return null;
+  try {
+    const segs = new URL(safe).pathname.split('/').filter(Boolean);
+    const last = segs[segs.length - 1];
+    if (!last) return null;
+    const decoded = decodeURIComponent(last);
+    if (!decoded.toLowerCase().endsWith('.apk') || /[\/\\:;\u0000-\u001f\u007f-\u009f]/.test(decoded)) {
+      return null;
+    }
+    return decoded;
+  } catch {
+    return null;
+  }
+}
 
 export const PLATFORM_LABELS: Record<Platform, string> = {
   'win-x64': 'Windows (x64)',

@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   ITEM_TYPES,
+  MAX_ARTIFACT_SIZE_BYTES,
   isAllowedDownloadUrl,
   isAllowedUpdateUrl,
   isPlatformWindows,
+  isValidAndroidPackageName,
   isValidItemId,
+  isValidMinAndroidVersion,
   isValidSemver,
   isValidSha256,
   type CatalogItem,
@@ -36,11 +39,15 @@ import {
   PuzzleIcon,
   RefreshIcon,
   SearchIcon,
+  SmartphoneIcon,
   TrashIcon,
 } from '../components/Icons';
 import { useToast } from '../components/Toast';
 import {
+  ITEM_TYPE_BADGE_CLASSES,
+  ITEM_TYPE_LABELS,
   STRATEGY_LABELS,
+  apkFilenameFromUrl,
   formatDownloadHostsHint,
   safeHttpsUrl,
   shortenMiddle,
@@ -61,17 +68,35 @@ interface ItemFormState {
   homepage_url: string;
   update_xml_url: string;
   crx_url: string;
+  package_name: string;
+  apk_url: string;
+  apk_sha256: string;
+  apk_size_bytes: string;
+  apk_filename: string;
+  play_store_url: string;
+  min_android_version: string;
   is_active: boolean;
   is_public_to_team: boolean;
   allow_downgrade: boolean;
 }
 
-type FormErrors = Partial<
-  Record<
-    'id' | 'name' | 'version' | 'icon_url' | 'homepage_url' | 'update_xml_url' | 'crx_url',
-    string
-  >
->;
+type FormErrorKey =
+  | 'id'
+  | 'name'
+  | 'version'
+  | 'icon_url'
+  | 'homepage_url'
+  | 'update_xml_url'
+  | 'crx_url'
+  | 'package_name'
+  | 'apk_url'
+  | 'apk_sha256'
+  | 'apk_size_bytes'
+  | 'apk_filename'
+  | 'play_store_url'
+  | 'min_android_version';
+
+type FormErrors = Partial<Record<FormErrorKey, string>>;
 
 function validateItemForm(
   form: ItemFormState,
@@ -109,6 +134,45 @@ function validateItemForm(
       !isAllowedDownloadUrl(form.crx_url.trim(), { allowedGithubOwners, r2PublicHost })
     ) {
       errs.crx_url = `URL must use https:// on an allowed host (${formatDownloadHostsHint(allowedGithubOwners, r2PublicHost)}).`;
+    }
+  }
+  if (form.type === 'android_app') {
+    const apkUrl = form.apk_url.trim();
+    const playUrl = form.play_store_url.trim();
+    if (!apkUrl && !playUrl) {
+      errs.apk_url = 'Provide an APK download URL or a Play Store URL.';
+    }
+    if (
+      apkUrl.length > 0 &&
+      !isAllowedDownloadUrl(apkUrl, { allowedGithubOwners, r2PublicHost, allowCwsUpdateUrl: false })
+    ) {
+      errs.apk_url = `URL must use https:// on an allowed host (${formatDownloadHostsHint(allowedGithubOwners, r2PublicHost, false)}).`;
+    }
+    if (playUrl.length > 0 && !safeHttpsUrl(playUrl)) {
+      errs.play_store_url = 'Enter a valid https:// URL without credentials.';
+    }
+    const pkg = form.package_name.trim();
+    if (pkg.length > 0 && !isValidAndroidPackageName(pkg)) {
+      errs.package_name = 'Enter a valid Android applicationId (e.g. com.example.app).';
+    }
+    const sha = form.apk_sha256.trim().toLowerCase();
+    if (sha.length > 0 && !isValidSha256(sha)) {
+      errs.apk_sha256 = 'Enter a 64-character lowercase hex SHA-256 checksum.';
+    }
+    const sizeRaw = form.apk_size_bytes.trim();
+    if (sizeRaw.length > 0) {
+      const parsed = Number(sizeRaw);
+      if (!Number.isInteger(parsed) || parsed <= 0 || parsed > MAX_ARTIFACT_SIZE_BYTES) {
+        errs.apk_size_bytes = `Enter a positive integer up to ${MAX_ARTIFACT_SIZE_BYTES.toLocaleString()} bytes (2 GiB).`;
+      }
+    }
+    const fname = form.apk_filename.trim();
+    if (fname.length > 0 && (fname === '.' || fname === '..' || /[\/\\:;\u0000-\u001f\u007f-\u009f]/.test(fname))) {
+      errs.apk_filename = 'Enter a safe filename without slashes, colons, or control characters.';
+    }
+    const minVer = form.min_android_version.trim();
+    if (minVer.length > 0 && !isValidMinAndroidVersion(minVer)) {
+      errs.min_android_version = 'Use 1–32 letters, numbers, spaces, dots, +, or -.';
     }
   }
   return errs;
@@ -164,6 +228,28 @@ interface ItemFormDialogProps {
   onSaved: (item: CatalogItem, isEdit: boolean) => void;
 }
 
+const EMPTY_FORM_STATE: ItemFormState = {
+  type: 'chrome_extension',
+  id: '',
+  name: '',
+  description: '',
+  version: '',
+  icon_url: '',
+  homepage_url: '',
+  update_xml_url: '',
+  crx_url: '',
+  package_name: '',
+  apk_url: '',
+  apk_sha256: '',
+  apk_size_bytes: '',
+  apk_filename: '',
+  play_store_url: '',
+  min_android_version: '',
+  is_active: true,
+  is_public_to_team: false,
+  allow_downgrade: false,
+};
+
 function ItemFormDialog({
   open,
   editing,
@@ -175,20 +261,7 @@ function ItemFormDialog({
   onSaved,
 }: ItemFormDialogProps) {
   const isEdit = editing !== null;
-  const [form, setForm] = useState<ItemFormState>({
-    type: 'chrome_extension',
-    id: '',
-    name: '',
-    description: '',
-    version: '',
-    icon_url: '',
-    homepage_url: '',
-    update_xml_url: '',
-    crx_url: '',
-    is_active: true,
-    is_public_to_team: false,
-    allow_downgrade: false,
-  });
+  const [form, setForm] = useState<ItemFormState>(EMPTY_FORM_STATE);
   const [stagedArtifacts, setStagedArtifacts] = useState<ItemArtifactInput[]>([]);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [errors, setErrors] = useState<FormErrors>({});
@@ -210,24 +283,21 @@ function ItemFormDialog({
             homepage_url: editing.homepage_url ?? '',
             update_xml_url: editing.update_xml_url ?? '',
             crx_url: editing.crx_url ?? '',
+            package_name: editing.package_name ?? '',
+            apk_url: editing.apk_url ?? '',
+            apk_sha256: editing.apk_sha256 ?? '',
+            apk_size_bytes:
+              editing.apk_size_bytes !== null && editing.apk_size_bytes !== undefined
+                ? String(editing.apk_size_bytes)
+                : '',
+            apk_filename: editing.apk_filename ?? '',
+            play_store_url: editing.play_store_url ?? '',
+            min_android_version: editing.min_android_version ?? '',
             is_active: editing.is_active,
             is_public_to_team: editing.is_public_to_team,
             allow_downgrade: editing.allow_downgrade,
           }
-        : {
-            type: 'chrome_extension',
-            id: '',
-            name: '',
-            description: '',
-            version: '',
-            icon_url: '',
-            homepage_url: '',
-            update_xml_url: '',
-            crx_url: '',
-            is_active: true,
-            is_public_to_team: false,
-            allow_downgrade: false,
-          },
+        : { ...EMPTY_FORM_STATE },
     );
     setStagedArtifacts([]);
     setTouched({});
@@ -242,22 +312,43 @@ function ItemFormDialog({
     const { result, assets } = initialImport;
     const repoName = result.repo.split('/')[1] ?? result.repo;
     const slug = repoName.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
-    setForm((prev) => ({
-      ...prev,
-      type: isEdit ? prev.type : result.suggested_type,
-      id: isEdit
-        ? prev.id
-        : result.suggested_type === 'utility_app' && !prev.id
-          ? slug.slice(0, 62)
-          : prev.id,
-      name: prev.name || result.release_name || repoName,
-      version: result.suggested_version || prev.version,
-      description: prev.description || result.suggested_description,
-      homepage_url: prev.homepage_url || result.release_url,
-      update_xml_url:
-        result.update_xml_url ?? prev.update_xml_url,
-      crx_url: result.crx_url ?? '',
-    }));
+    const selectedApk = assets.find((a) => a.filename.toLowerCase().endsWith('.apk'));
+    setForm((prev) => {
+      const nextType = isEdit ? prev.type : result.suggested_type;
+      const shouldApplyApk = nextType === 'android_app' && Boolean(selectedApk || result.apk_url);
+      return {
+        ...prev,
+        type: nextType,
+        id: isEdit
+          ? prev.id
+          : nextType !== 'chrome_extension' && !prev.id
+            ? slug.slice(0, 62)
+            : prev.id,
+        name: prev.name || result.release_name || repoName,
+        version: result.suggested_version || prev.version,
+        description: prev.description || result.suggested_description,
+        homepage_url: prev.homepage_url || result.release_url,
+        ...(nextType === 'chrome_extension'
+          ? {
+              update_xml_url: result.update_xml_url ?? prev.update_xml_url,
+              crx_url: result.crx_url ?? '',
+            }
+          : {}),
+        ...(shouldApplyApk
+          ? {
+              apk_url: selectedApk?.url ?? result.apk_url ?? prev.apk_url,
+              apk_filename: selectedApk?.filename ?? result.apk_filename ?? prev.apk_filename,
+              apk_size_bytes:
+                selectedApk?.size_bytes !== undefined
+                  ? String(selectedApk.size_bytes)
+                  : result.apk_size_bytes !== null && result.apk_size_bytes !== undefined
+                    ? String(result.apk_size_bytes)
+                    : prev.apk_size_bytes,
+              apk_sha256: selectedApk?.sha256 ?? result.apk_sha256 ?? prev.apk_sha256,
+            }
+          : {}),
+      };
+    });
     if (!isEdit && result.suggested_type === 'utility_app') {
       setStagedArtifacts(buildStagedArtifacts(assets, result.suggested_version));
     }
@@ -272,11 +363,24 @@ function ItemFormDialog({
       const nextErrs = validateItemForm(next, isEdit, allowedGithubOwners, r2PublicHost);
       setErrors((prev) => ({ ...prev, [key]: nextErrs[key as keyof FormErrors] }));
     }
+    // Clear cross-field apk_url error when play_store_url is entered.
+    if (key === 'play_store_url' && errors.apk_url) {
+      const nextErrs = validateItemForm(next, isEdit, allowedGithubOwners, r2PublicHost);
+      setErrors((prev) => ({ ...prev, apk_url: nextErrs.apk_url }));
+    }
   };
 
   const handleBlur = (key: keyof FormErrors) => {
+    let current = form;
+    if (key === 'apk_url' && !form.apk_filename.trim()) {
+      const derived = apkFilenameFromUrl(form.apk_url);
+      if (derived) {
+        current = { ...form, apk_filename: derived };
+        setForm(current);
+      }
+    }
     setTouched((prev) => ({ ...prev, [key]: true }));
-    const nextErrs = validateItemForm(form, isEdit, allowedGithubOwners, r2PublicHost);
+    const nextErrs = validateItemForm(current, isEdit, allowedGithubOwners, r2PublicHost);
     setErrors((prev) => ({ ...prev, [key]: nextErrs[key] }));
   };
 
@@ -293,10 +397,32 @@ function ItemFormDialog({
       homepage_url: true,
       update_xml_url: true,
       crx_url: true,
+      package_name: true,
+      apk_url: true,
+      apk_sha256: true,
+      apk_size_bytes: true,
+      apk_filename: true,
+      play_store_url: true,
+      min_android_version: true,
     });
 
     const firstInvalid = (
-      ['id', 'name', 'version', 'update_xml_url', 'crx_url', 'icon_url', 'homepage_url'] as const
+      [
+        'id',
+        'name',
+        'version',
+        'update_xml_url',
+        'crx_url',
+        'apk_url',
+        'play_store_url',
+        'apk_filename',
+        'apk_size_bytes',
+        'apk_sha256',
+        'package_name',
+        'min_android_version',
+        'icon_url',
+        'homepage_url',
+      ] as const
     ).find((k) => Boolean(nextErrs[k]));
     if (firstInvalid) {
       const el = formRef.current?.elements.namedItem(firstInvalid);
@@ -308,6 +434,20 @@ function ItemFormDialog({
       (a) => a.strategy !== 'package_manager' && !isValidSha256(a.sha256 ?? ''),
     );
 
+    const androidPayload =
+      form.type === 'android_app'
+        ? {
+            package_name: form.package_name.trim() || null,
+            apk_url: form.apk_url.trim() || null,
+            apk_sha256: form.apk_sha256.trim().toLowerCase() || null,
+            apk_size_bytes: form.apk_size_bytes.trim() ? Number(form.apk_size_bytes.trim()) : null,
+            apk_filename:
+              form.apk_filename.trim() || apkFilenameFromUrl(form.apk_url.trim()) || null,
+            play_store_url: form.play_store_url.trim() || null,
+            min_android_version: form.min_android_version.trim() || null,
+          }
+        : {};
+
     setSaving(true);
     try {
       if (isEdit && editing) {
@@ -317,13 +457,16 @@ function ItemFormDialog({
           version: form.version.trim(),
           icon_url: form.icon_url.trim() || null,
           homepage_url: form.homepage_url.trim() || null,
-          update_xml_url:
-            editing.type === 'chrome_extension' ? form.update_xml_url.trim() : null,
-          crx_url:
-            editing.type === 'chrome_extension' ? form.crx_url.trim() || null : null,
+          ...(editing.type === 'chrome_extension'
+            ? {
+                update_xml_url: form.update_xml_url.trim(),
+                crx_url: form.crx_url.trim() || null,
+              }
+            : {}),
+          ...androidPayload,
           is_active: form.is_active,
           is_public_to_team: form.is_public_to_team,
-          allow_downgrade: form.allow_downgrade,
+          allow_downgrade: editing.type === 'android_app' ? false : form.allow_downgrade,
         };
         const updated = await api.updateItem(editing.id, update);
         onSaved(updated, true);
@@ -351,13 +494,16 @@ function ItemFormDialog({
           version: form.version.trim(),
           icon_url: form.icon_url.trim() || null,
           homepage_url: form.homepage_url.trim() || null,
-          update_xml_url:
-            form.type === 'chrome_extension' ? form.update_xml_url.trim() : null,
-          crx_url:
-            form.type === 'chrome_extension' ? form.crx_url.trim() || null : null,
+          ...(form.type === 'chrome_extension'
+            ? {
+                update_xml_url: form.update_xml_url.trim(),
+                crx_url: form.crx_url.trim() || null,
+              }
+            : {}),
+          ...androidPayload,
           is_active: form.is_active,
           is_public_to_team: form.is_public_to_team,
-          allow_downgrade: form.allow_downgrade,
+          allow_downgrade: form.type === 'android_app' ? false : form.allow_downgrade,
           artifacts: validStaged && validStaged.length > 0 ? validStaged : undefined,
         };
         const created = await api.createItem(input);
@@ -381,8 +527,8 @@ function ItemFormDialog({
       title={isEdit ? 'Edit catalog item' : 'Add catalog item'}
       subtitle={
         isEdit
-          ? `Updating ${editing?.name ?? ''} (${editing?.type === 'chrome_extension' ? 'Chrome Extension' : 'Utility App'}).`
-          : 'Register a Chrome extension or cross-platform desktop utility app.'
+          ? `Updating ${editing?.name ?? ''} (${editing ? ITEM_TYPE_LABELS[editing.type] : ''}).`
+          : 'Register a Chrome extension, desktop utility app, or Android app.'
       }
       wide
     >
@@ -413,7 +559,7 @@ function ItemFormDialog({
                         setStagedArtifacts([]);
                       }}
                     />
-                    <span>{t === 'chrome_extension' ? 'Chrome Extension' : 'Utility App'}</span>
+                    <span>{ITEM_TYPE_LABELS[t]}</span>
                   </label>
                 ))}
               </div>
@@ -437,7 +583,9 @@ function ItemFormDialog({
                 ? 'IDs and item types are immutable after creation.'
                 : form.type === 'chrome_extension'
                   ? '32 lowercase characters from a–p (Chrome extension ID).'
-                  : 'Slug: 2–63 lowercase letters, digits, or hyphens (e.g. dev-cli).'
+                  : form.type === 'android_app'
+                    ? 'Slug: 2–63 lowercase letters, digits, or hyphens (e.g. smart-manga-reader).'
+                    : 'Slug: 2–63 lowercase letters, digits, or hyphens (e.g. dev-cli).'
             }
             error={touched.id ? errors.id : undefined}
             required={!isEdit}
@@ -463,7 +611,9 @@ function ItemFormDialog({
                 placeholder={
                   form.type === 'chrome_extension'
                     ? 'abcdefghijklmnopabcdefghijklmnop'
-                    : 'my-utility-tool'
+                    : form.type === 'android_app'
+                      ? 'my-android-app'
+                      : 'my-utility-tool'
                 }
               />
             )}
@@ -501,6 +651,8 @@ function ItemFormDialog({
                   onBlur={() => handleBlur('version')}
                   disabled={saving}
                   autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="none"
                   spellCheck={false}
                   maxLength={64}
                   placeholder="1.0.0"
@@ -544,6 +696,8 @@ function ItemFormDialog({
                     disabled={saving}
                     required
                     autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="none"
                     spellCheck={false}
                     maxLength={2048}
                     placeholder="https://raw.githubusercontent.com/org/repo/main/update.xml"
@@ -567,6 +721,8 @@ function ItemFormDialog({
                     onBlur={() => handleBlur('crx_url')}
                     disabled={saving}
                     autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="none"
                     spellCheck={false}
                     maxLength={2048}
                     placeholder="https://github.com/org/repo/releases/download/v1.0.0/extension.crx"
@@ -574,6 +730,190 @@ function ItemFormDialog({
                 )}
               </Field>
             </>
+          )}
+
+          {form.type === 'android_app' && (
+            <fieldset className="surface-subtle p-3.5 m-0 flex flex-col gap-3">
+              <legend className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)] px-1">
+                Android package details
+              </legend>
+              <p className="m-0 text-xs text-[var(--text-muted)]">
+                Provide at least an APK download URL or a Google Play / store URL. Android apps appear on the web portal only (not in the Chrome extension).
+              </p>
+
+              <Field
+                label="APK download URL"
+                hint={`Allowed HTTPS hosts: ${formatDownloadHostsHint(allowedGithubOwners, r2PublicHost, false)}.`}
+                error={touched.apk_url ? errors.apk_url : undefined}
+              >
+                {(props) => (
+                  <input
+                    {...props}
+                    name="apk_url"
+                    type="url"
+                    className="input font-mono text-sm"
+                    value={form.apk_url}
+                    onChange={(e) => updateField('apk_url', e.target.value)}
+                    onBlur={() => handleBlur('apk_url')}
+                    disabled={saving}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    maxLength={2048}
+                    placeholder="https://github.com/org/repo/releases/download/v1.0.0/app-release.apk"
+                  />
+                )}
+              </Field>
+
+              <Field
+                label="Play Store URL (optional)"
+                hint="Optional HTTPS Google Play or alternate store listing URL."
+                error={touched.play_store_url ? errors.play_store_url : undefined}
+              >
+                {(props) => (
+                  <input
+                    {...props}
+                    name="play_store_url"
+                    type="url"
+                    className="input font-mono text-sm"
+                    value={form.play_store_url}
+                    onChange={(e) => updateField('play_store_url', e.target.value)}
+                    onBlur={() => handleBlur('play_store_url')}
+                    disabled={saving}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    maxLength={2048}
+                    placeholder="https://play.google.com/store/apps/details?id=com.example.app"
+                  />
+                )}
+              </Field>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="sm:col-span-2">
+                  <Field
+                    label="APK filename (optional)"
+                    hint="Safe basename shown in verification commands."
+                    error={touched.apk_filename ? errors.apk_filename : undefined}
+                  >
+                    {(props) => (
+                      <input
+                        {...props}
+                        name="apk_filename"
+                        type="text"
+                        className="input font-mono text-sm"
+                        value={form.apk_filename}
+                        onChange={(e) => updateField('apk_filename', e.target.value)}
+                        onBlur={() => handleBlur('apk_filename')}
+                        disabled={saving}
+                        autoComplete="off"
+                        autoCorrect="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        maxLength={200}
+                        placeholder="app-release.apk"
+                      />
+                    )}
+                  </Field>
+                </div>
+                <Field
+                  label="APK size (bytes)"
+                  hint="Optional, max 2 GiB."
+                  error={touched.apk_size_bytes ? errors.apk_size_bytes : undefined}
+                >
+                  {(props) => (
+                    <input
+                      {...props}
+                      name="apk_size_bytes"
+                      type="text"
+                      inputMode="numeric"
+                      className="input font-mono text-sm"
+                      value={form.apk_size_bytes}
+                      onChange={(e) => updateField('apk_size_bytes', e.target.value)}
+                      onBlur={() => handleBlur('apk_size_bytes')}
+                      disabled={saving}
+                      autoComplete="off"
+                      placeholder="12345678"
+                    />
+                  )}
+                </Field>
+              </div>
+
+              <Field
+                label="APK SHA-256 checksum (optional)"
+                hint="64 lowercase hex characters displayed for manual verification."
+                error={touched.apk_sha256 ? errors.apk_sha256 : undefined}
+              >
+                {(props) => (
+                  <input
+                    {...props}
+                    name="apk_sha256"
+                    type="text"
+                    className="input font-mono text-sm"
+                    value={form.apk_sha256}
+                    onChange={(e) => updateField('apk_sha256', e.target.value.toLowerCase())}
+                    onBlur={() => handleBlur('apk_sha256')}
+                    disabled={saving}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    maxLength={64}
+                    placeholder="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                  />
+                )}
+              </Field>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <Field
+                  label="Package name (optional)"
+                  hint="Android applicationId (e.g. com.example.app)."
+                  error={touched.package_name ? errors.package_name : undefined}
+                >
+                  {(props) => (
+                    <input
+                      {...props}
+                      name="package_name"
+                      type="text"
+                      className="input font-mono text-sm"
+                      value={form.package_name}
+                      onChange={(e) => updateField('package_name', e.target.value)}
+                      onBlur={() => handleBlur('package_name')}
+                      disabled={saving}
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      maxLength={150}
+                      placeholder="com.example.app"
+                    />
+                  )}
+                </Field>
+                <Field
+                  label="Minimum Android version (optional)"
+                  hint="Shown as a badge on the catalog card."
+                  error={touched.min_android_version ? errors.min_android_version : undefined}
+                >
+                  {(props) => (
+                    <input
+                      {...props}
+                      name="min_android_version"
+                      type="text"
+                      className="input text-sm"
+                      value={form.min_android_version}
+                      onChange={(e) => updateField('min_android_version', e.target.value)}
+                      onBlur={() => handleBlur('min_android_version')}
+                      disabled={saving}
+                      autoComplete="off"
+                      maxLength={32}
+                      placeholder="Android 10+"
+                    />
+                  )}
+                </Field>
+              </div>
+            </fieldset>
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -595,6 +935,8 @@ function ItemFormDialog({
                       onBlur={() => handleBlur('icon_url')}
                       disabled={saving}
                       autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="none"
                       spellCheck={false}
                     />
                   )}
@@ -621,6 +963,8 @@ function ItemFormDialog({
                   onBlur={() => handleBlur('homepage_url')}
                   disabled={saving}
                   autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="none"
                   spellCheck={false}
                 />
               )}
@@ -662,7 +1006,9 @@ function ItemFormDialog({
 
           <fieldset className="surface-subtle p-3.5 m-0 flex flex-col gap-3">
             <legend className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)] px-1">
-              Status, visibility &amp; rollback policy
+              {form.type === 'android_app'
+                ? 'Status & visibility'
+                : 'Status, visibility & rollback policy'}
             </legend>
             <div className="flex flex-col sm:flex-row flex-wrap gap-4">
               <label className="switch-label">
@@ -687,19 +1033,21 @@ function ItemFormDialog({
                 />
                 <span className="text-sm font-medium">Team-wide</span>
               </label>
-              <label className="switch-label">
-                <input
-                  type="checkbox"
-                  name="allow_downgrade"
-                  className="switch-input"
-                  checked={form.allow_downgrade}
-                  onChange={(e) => updateField('allow_downgrade', e.target.checked)}
-                  disabled={saving}
-                />
-                <span className="text-sm font-medium">Allow downgrade</span>
-              </label>
+              {form.type !== 'android_app' && (
+                <label className="switch-label">
+                  <input
+                    type="checkbox"
+                    name="allow_downgrade"
+                    className="switch-input"
+                    checked={form.allow_downgrade}
+                    onChange={(e) => updateField('allow_downgrade', e.target.checked)}
+                    disabled={saving}
+                  />
+                  <span className="text-sm font-medium">Allow downgrade</span>
+                </label>
+              )}
             </div>
-            {form.allow_downgrade && (
+            {form.type !== 'android_app' && form.allow_downgrade && (
               <div className="alert alert-warning py-2 text-xs">
                 <AlertTriangleIcon className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
@@ -944,7 +1292,7 @@ export function ItemsTab({ allowedGithubOwners, r2PublicHost }: ItemsTabProps) {
             Items
           </h2>
           <p className="mt-1 mb-0 text-sm text-[var(--text-muted)]">
-            Manage Chrome extensions, desktop utility apps, per-platform artifacts, and GitHub Release imports.
+            Manage Chrome extensions, desktop utility apps, Android apps, per-platform artifacts, and GitHub Release imports.
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -998,6 +1346,7 @@ export function ItemsTab({ allowedGithubOwners, r2PublicHost }: ItemsTabProps) {
             <option value="all">All types</option>
             <option value="chrome_extension">Chrome Extensions</option>
             <option value="utility_app">Utility Apps</option>
+            <option value="android_app">Android Apps</option>
           </select>
           <select
             aria-label="Filter by status"
@@ -1035,7 +1384,7 @@ export function ItemsTab({ allowedGithubOwners, r2PublicHost }: ItemsTabProps) {
           <div>
             <p className="m-0 font-semibold text-[var(--text-primary)]">No items registered</p>
             <p className="mt-1 mb-0 text-sm text-[var(--text-muted)] max-w-md">
-              Add a Chrome extension or utility app manually, or import a release directly from GitHub.
+              Add a Chrome extension, utility app, or Android app manually, or import a release directly from GitHub.
             </p>
           </div>
           <div className="flex gap-2 mt-1">
@@ -1099,11 +1448,16 @@ export function ItemsTab({ allowedGithubOwners, r2PublicHost }: ItemsTabProps) {
                       </div>
                     </th>
                     <td className="whitespace-nowrap">
-                      <span className={`badge ${item.type === 'chrome_extension' ? 'badge-brand' : 'badge-success'}`}>
+                      <span className={`badge ${ITEM_TYPE_BADGE_CLASSES[item.type]}`}>
                         {item.type === 'chrome_extension' ? (
                           <>
                             <PuzzleIcon className="w-3 h-3" />
                             <span>Extension</span>
+                          </>
+                        ) : item.type === 'android_app' ? (
+                          <>
+                            <SmartphoneIcon className="w-3 h-3" />
+                            <span>Android</span>
                           </>
                         ) : (
                           <>
@@ -1150,6 +1504,21 @@ export function ItemsTab({ allowedGithubOwners, r2PublicHost }: ItemsTabProps) {
                             </span>
                           );
                         })()
+                      ) : item.type === 'android_app' ? (
+                        <div className="flex flex-col gap-1">
+                          <div className="flex flex-wrap gap-1">
+                            {item.apk_url && <span className="badge badge-info text-[10px]">APK</span>}
+                            {item.play_store_url && <span className="badge badge-success text-[10px]">Play Store</span>}
+                            {!item.apk_url && !item.play_store_url && (
+                              <span className="badge badge-warning text-[10px]">no source</span>
+                            )}
+                          </div>
+                          {item.package_name && (
+                            <span className="text-[11px] font-mono text-[var(--text-muted)] max-w-[200px] truncate" title={item.package_name}>
+                              {item.package_name}
+                            </span>
+                          )}
+                        </div>
                       ) : item.artifacts.length > 0 ? (
                         <div className="flex flex-wrap gap-1">
                           {item.artifacts.map((a) => (

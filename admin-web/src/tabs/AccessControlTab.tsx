@@ -21,7 +21,12 @@ import {
   UsersIcon,
 } from '../components/Icons';
 import { useToast } from '../components/Toast';
-import { formatIsoUtc, formatTimestamp } from '../utils';
+import {
+  ITEM_TYPE_BADGE_CLASSES,
+  ITEM_TYPE_SHORT_LABELS,
+  formatIsoUtc,
+  formatTimestamp,
+} from '../utils';
 
 interface AccessControlTabProps {
   currentUserEmail: string;
@@ -491,8 +496,8 @@ function UserAccessDialog({
                             <span className="font-medium text-sm text-[var(--text-primary)] truncate">
                               {item.name}
                             </span>
-                            <span className={`badge text-[10px] ${item.type === 'chrome_extension' ? 'badge-brand' : 'badge-success'}`}>
-                              {item.type === 'chrome_extension' ? 'ext' : 'app'}
+                            <span className={`badge text-[10px] ${ITEM_TYPE_BADGE_CLASSES[item.type]}`}>
+                              {ITEM_TYPE_SHORT_LABELS[item.type]}
                             </span>
                             {item.is_public_to_team && <span className="badge badge-info text-[10px]">team</span>}
                             {!item.is_active && <span className="badge text-[10px]">off</span>}
@@ -1019,7 +1024,7 @@ export function AccessControlTab({
               <option value="">None — approve only</option>
               {items.map((item) => (
                 <option key={item.id} value={item.id}>
-                  {item.name} ({item.type === 'chrome_extension' ? 'ext' : 'app'})
+                  {item.name} ({ITEM_TYPE_SHORT_LABELS[item.type]})
                 </option>
               ))}
             </select>
@@ -1128,8 +1133,8 @@ export function AccessControlTab({
                         {item.name}
                       </span>
                       <div className="flex flex-wrap items-center justify-center gap-1">
-                        <span className={`badge normal-case tracking-normal text-[10px] ${item.type === 'chrome_extension' ? 'badge-brand' : 'badge-success'}`}>
-                          {item.type === 'chrome_extension' ? 'ext' : 'app'}
+                        <span className={`badge normal-case tracking-normal text-[10px] ${ITEM_TYPE_BADGE_CLASSES[item.type]}`}>
+                          {ITEM_TYPE_SHORT_LABELS[item.type]}
                         </span>
                         {item.is_public_to_team && <span className="badge badge-info normal-case tracking-normal text-[10px]">team</span>}
                         {!item.is_active && <span className="badge normal-case tracking-normal text-[10px]">off</span>}

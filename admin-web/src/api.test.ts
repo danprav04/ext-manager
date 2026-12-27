@@ -10,7 +10,11 @@ import {
   setUnauthorizedHandler,
 } from './api';
 import {
+  ITEM_TYPE_BADGE_CLASSES,
+  ITEM_TYPE_LABELS,
+  ITEM_TYPE_SHORT_LABELS,
   MANAGER_EXTENSION_LAUNCH_URI,
+  apkFilenameFromUrl,
   buildCompanionInstallCommand,
   buildCompanionSelfInstallCommand,
   buildPackageManagerCommand,
@@ -529,5 +533,18 @@ describe('utils', () => {
     expect(
       formatApiError(new ApiClientError(403, 'ACCOUNT_PENDING', 'raw message')),
     ).toContain('waiting for administrator approval');
+  });
+
+  it('derives safe APK filenames and exposes item type labels for android_app', () => {
+    expect(ITEM_TYPE_LABELS.android_app).toBe('Android App');
+    expect(ITEM_TYPE_SHORT_LABELS.android_app).toBe('apk');
+    expect(ITEM_TYPE_BADGE_CLASSES.android_app).toBe('badge-info');
+
+    expect(
+      apkFilenameFromUrl('https://github.com/danprav04/smart-manga-reader/releases/download/Alpha-1.12/app-release.apk'),
+    ).toBe('app-release.apk');
+    expect(apkFilenameFromUrl('https://github.com/org/repo/releases/download/v1.0.0/tool.zip')).toBeNull();
+    expect(apkFilenameFromUrl('http://github.com/org/repo/app.apk')).toBeNull();
+    expect(apkFilenameFromUrl('https://github.com/org/repo/bad%2fname.apk')).toBeNull();
   });
 });

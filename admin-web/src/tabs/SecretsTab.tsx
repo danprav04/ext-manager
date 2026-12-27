@@ -67,6 +67,7 @@ function SecretFormDialog({
 
   const extensions = useMemo(() => items.filter((i) => i.type === 'chrome_extension'), [items]);
   const utilityApps = useMemo(() => items.filter((i) => i.type === 'utility_app'), [items]);
+  const androidApps = useMemo(() => items.filter((i) => i.type === 'android_app'), [items]);
 
   useEffect(() => {
     if (!open) {
@@ -198,7 +199,7 @@ function SecretFormDialog({
 
             <Field
               label="Scope"
-              hint="Global, a Chrome extension, or a desktop utility app."
+              hint="Global, a Chrome extension, a utility app, or an Android app."
               required
             >
               {(props) => (
@@ -225,6 +226,15 @@ function SecretFormDialog({
                   {utilityApps.length > 0 && (
                     <optgroup label="Utility Apps">
                       {utilityApps.map((app) => (
+                        <option key={app.id} value={app.id}>
+                          {app.name} ({app.id})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {androidApps.length > 0 && (
+                    <optgroup label="Android Apps">
+                      {androidApps.map((app) => (
                         <option key={app.id} value={app.id}>
                           {app.name} ({app.id})
                         </option>

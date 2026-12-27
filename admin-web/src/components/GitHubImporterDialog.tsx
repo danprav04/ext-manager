@@ -18,6 +18,7 @@ import {
   ImportIcon,
 } from './Icons';
 import {
+  ITEM_TYPE_LABELS,
   PLATFORM_LABELS,
   STRATEGY_LABELS,
   formatBytes,
@@ -34,7 +35,7 @@ export interface ImportedAssetDraft {
   archive_format: ArchiveFormat | null;
   installer_kind: InstallerKind | null;
   sha256: string | null;
-  sha256_source: 'checksums_file' | 'server_tofu' | 'none';
+  sha256_source: 'checksums_file' | 'github_digest' | 'server_tofu' | 'none';
   selected: boolean;
 }
 
@@ -96,7 +97,10 @@ export function GitHubImporterDialog({
           installer_kind: asset.detected_installer_kind,
           sha256: asset.sha256,
           sha256_source: asset.sha256_source,
-          selected: Boolean(asset.detected_platform),
+          selected:
+            data.suggested_type === 'android_app'
+              ? Boolean(data.apk_url && asset.url === data.apk_url)
+              : Boolean(asset.detected_platform),
         })),
       );
     } catch (err) {
@@ -235,7 +239,7 @@ export function GitHubImporterDialog({
                   </span>
                   <code className="badge badge-brand font-mono">{result.tag}</code>
                   <span className="badge">
-                    {result.suggested_type === 'chrome_extension' ? 'Chrome Extension' : 'Utility App'}
+                    {ITEM_TYPE_LABELS[result.suggested_type]}
                   </span>
                   {result.suggested_version && (
                     <span className="badge font-mono">v{result.suggested_version}</span>
@@ -284,6 +288,22 @@ export function GitHubImporterDialog({
                   </code>
                 </div>
               )}
+              {result.apk_url && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="badge badge-info">
+                    <CheckIcon className="w-3 h-3" />
+                    <span>Detected Android APK</span>
+                  </span>
+                  <code className="font-mono text-[var(--text-primary)] break-all">
+                    {result.apk_filename ?? result.apk_url}
+                  </code>
+                  {result.apk_size_bytes !== null && result.apk_size_bytes !== undefined && (
+                    <span className="text-[var(--text-muted)]">
+                      ({formatBytes(result.apk_size_bytes)})
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
 
             {assets.length === 0 ? (
@@ -294,6 +314,8 @@ export function GitHubImporterDialog({
               <div className="flex flex-col gap-2">
                 <p className="m-0 text-xs text-[var(--text-muted)]">
                   Assets computed with <strong>Compute SHA-256 (TOFU)</strong> use Trust-On-First-Use hashing by the server — verify hashes independently when possible.
+                  {result.suggested_type === 'android_app' &&
+                    ' For Android releases, check the single APK you want to pre-fill.'}
                 </p>
                 <div className="table-wrapper" tabIndex={0} role="region" aria-label="Detected release assets">
                   <table className="data-table text-xs">
@@ -311,6 +333,7 @@ export function GitHubImporterDialog({
                       {assets.map((asset, index) => {
                         const hashing = hashingUrls.has(asset.url);
                         const hashErr = hashErrors.get(asset.url);
+                        const isApk = asset.filename.toLowerCase().endsWith('.apk');
                         return (
                           <tr key={asset.url}>
                             {mode === 'item' && (
@@ -320,13 +343,35 @@ export function GitHubImporterDialog({
                                   className="matrix-checkbox"
                                   checked={asset.selected}
                                   aria-label={`Include ${asset.filename}`}
-                                  onChange={(e) => updateAsset(index, { selected: e.target.checked })}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    if (isApk && checked && result.suggested_type === 'android_app') {
+                                      // Selecting an APK picks it as the primary Android package.
+                                      setAssets((prev) =>
+                                        prev.map((a, i) =>
+                                          a.filename.toLowerCase().endsWith('.apk')
+                                            ? { ...a, selected: i === index }
+                                            : a,
+                                        ),
+                                      );
+                                    } else {
+                                      updateAsset(index, { selected: checked });
+                                    }
+                                  }}
                                 />
                               </td>
                             )}
                             <td className="min-w-[160px] max-w-[220px]">
-                              <div className="font-mono font-medium text-[var(--text-primary)] truncate" title={asset.filename}>
-                                {asset.filename}
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span
+                                  className="font-mono font-medium text-[var(--text-primary)] truncate"
+                                  title={asset.filename}
+                                >
+                                  {asset.filename}
+                                </span>
+                                {isApk && (
+                                  <span className="badge badge-info text-[10px] shrink-0">APK</span>
+                                )}
                               </div>
                               <div className="text-[var(--text-muted)]">
                                 {formatBytes(asset.size_bytes)}
@@ -344,7 +389,7 @@ export function GitHubImporterDialog({
                                   })
                                 }
                               >
-                                <option value="">Unassigned</option>
+                                <option value="">{isApk ? 'Android (APK)' : 'Unassigned'}</option>
                                 {PLATFORMS.map((p) => (
                                   <option key={p} value={p}>
                                     {PLATFORM_LABELS[p]}
@@ -364,7 +409,7 @@ export function GitHubImporterDialog({
                                     })
                                   }
                                 >
-                                  <option value="">Auto / none</option>
+                                  <option value="">{isApk ? 'APK download' : 'Auto / none'}</option>
                                   {INSTALL_STRATEGIES.map((s) => (
                                     <option key={s} value={s}>
                                       {STRATEGY_LABELS[s]}
@@ -383,6 +428,11 @@ export function GitHubImporterDialog({
                                     <span className="badge badge-success text-[10px]">
                                       <CheckIcon className="w-3 h-3" />
                                       from SHA256SUMS
+                                    </span>
+                                  ) : asset.sha256_source === 'github_digest' ? (
+                                    <span className="badge badge-success text-[10px]">
+                                      <CheckIcon className="w-3 h-3" />
+                                      from GitHub digest
                                     </span>
                                   ) : (
                                     <span

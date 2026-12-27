@@ -10,7 +10,7 @@ export const APPROVAL_STATUSES = ['pending', 'approved'] as const;
 export type ApprovalStatus = (typeof APPROVAL_STATUSES)[number];
 export type ClientKind = 'web' | 'extension';
 
-export const ITEM_TYPES = ['chrome_extension', 'utility_app'] as const;
+export const ITEM_TYPES = ['chrome_extension', 'utility_app', 'android_app'] as const;
 export type CatalogItemType = (typeof ITEM_TYPES)[number];
 
 export const PLATFORMS = ['win-x64', 'win-arm64', 'linux-x64', 'linux-arm64'] as const;
@@ -166,10 +166,17 @@ export interface CatalogItem {
   homepage_url: string | null;
   update_xml_url: string | null; // non-null when type === 'chrome_extension'
   crx_url?: string | null; // optional direct .crx download URL for chrome_extension
+  package_name?: string | null; // optional Android applicationId for android_app
+  apk_url?: string | null; // optional direct .apk download URL for android_app
+  apk_sha256?: string | null; // optional SHA-256 hex digest for android_app APK
+  apk_size_bytes?: number | null; // optional APK file size in bytes
+  apk_filename?: string | null; // optional safe APK filename
+  play_store_url?: string | null; // optional Google Play or store URL for android_app
+  min_android_version?: string | null; // optional minimum Android version label
   is_active: boolean;
   is_public_to_team: boolean;
   allow_downgrade: boolean;
-  artifacts: ItemArtifact[]; // empty when type === 'chrome_extension'
+  artifacts: ItemArtifact[]; // empty when type !== 'utility_app'
   created_at: number;
   updated_at: number;
   policy_sync?: ChromePolicyInlineSyncStatus;
@@ -185,6 +192,13 @@ export interface UserCatalogItem {
   homepage_url: string | null;
   update_xml_url: string | null;
   crx_url?: string | null;
+  package_name?: string | null;
+  apk_url?: string | null;
+  apk_sha256?: string | null;
+  apk_size_bytes?: number | null;
+  apk_filename?: string | null;
+  play_store_url?: string | null;
+  min_android_version?: string | null;
   allow_downgrade: boolean;
   artifacts: ItemArtifact[];
   access: 'team' | 'granted' | 'admin';
@@ -214,6 +228,13 @@ export interface CatalogItemInput {
   homepage_url?: string | null;
   update_xml_url?: string | null;
   crx_url?: string | null;
+  package_name?: string | null;
+  apk_url?: string | null;
+  apk_sha256?: string | null;
+  apk_size_bytes?: number | null;
+  apk_filename?: string | null;
+  play_store_url?: string | null;
+  min_android_version?: string | null;
   is_active?: boolean;
   is_public_to_team?: boolean;
   allow_downgrade?: boolean;
@@ -426,7 +447,7 @@ export interface ImportedGitHubAsset {
   detected_archive_format: ArchiveFormat | null;
   detected_installer_kind: InstallerKind | null;
   sha256: string | null;
-  sha256_source: 'checksums_file' | 'none';
+  sha256_source: 'checksums_file' | 'github_digest' | 'none';
 }
 
 export interface GitHubImportResult {
@@ -440,6 +461,11 @@ export interface GitHubImportResult {
   suggested_description: string;
   update_xml_url: string | null;
   crx_url?: string | null;
+  apk_url?: string | null;
+  apk_filename?: string | null;
+  apk_size_bytes?: number | null;
+  apk_sha256?: string | null;
+  apk_sha256_source?: 'checksums_file' | 'github_digest' | 'none';
   checksums_file: string | null;
   assets: ImportedGitHubAsset[];
 }

@@ -1,4 +1,5 @@
 import type {
+  CatalogItemType,
   ExtensionManualPackage,
   InstallTicketPayload,
   Role,
@@ -54,7 +55,7 @@ import {
 
 interface CatalogItemJoinRow {
   id: string;
-  type: 'chrome_extension' | 'utility_app';
+  type: CatalogItemType;
   name: string;
   description: string;
   version: string;
@@ -62,6 +63,13 @@ interface CatalogItemJoinRow {
   homepage_url: string | null;
   update_xml_url: string | null;
   crx_url: string | null;
+  package_name: string | null;
+  apk_url: string | null;
+  apk_sha256: string | null;
+  apk_size_bytes: number | null;
+  apk_filename: string | null;
+  play_store_url: string | null;
+  min_android_version: string | null;
   is_active: number;
   is_public_to_team: number;
   allow_downgrade: number;
@@ -86,10 +94,14 @@ async function loadItemWithAuthz(
   const row = await db
     .prepare(
       `SELECT ci.id, ci.type, ci.name, ci.description, ci.version, ci.icon_url, ci.homepage_url,
-              cm.update_xml_url, cm.crx_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade,
+              cm.update_xml_url, cm.crx_url,
+              am.package_name, am.apk_url, am.apk_sha256, am.apk_size_bytes, am.apk_filename,
+              am.play_store_url, am.min_android_version,
+              ci.is_active, ci.is_public_to_team, ci.allow_downgrade,
               EXISTS(SELECT 1 FROM item_access ia WHERE ia.item_id = ci.id AND ia.email = ?) AS has_grant
        FROM catalog_items ci
        LEFT JOIN chrome_extension_meta cm ON cm.item_id = ci.id
+       LEFT JOIN android_app_meta am ON am.item_id = ci.id
        WHERE ci.id = ? AND ci.is_active = 1`,
     )
     .bind(userEmail, itemId)
@@ -111,23 +123,37 @@ export const catalogRoutes = new Hono<AppEnv>();
 
 catalogRoutes.get('/', async (c) => {
   const user = c.get('user');
+  const session = c.get('session');
+  // Android apps are web-portal only; existing and new Chrome extension sessions omit them
+  // so legacy extension validators (which only know chrome_extension & utility_app) stay compatible.
+  const extensionFilter = session.client === 'extension' ? `AND ci.type != 'android_app'` : '';
 
   const itemQuery =
     user.role === 'admin'
       ? c.env.DB.prepare(
           `SELECT ci.id, ci.type, ci.name, ci.description, ci.version, ci.icon_url, ci.homepage_url,
-                  cm.update_xml_url, cm.crx_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade
+                  cm.update_xml_url, cm.crx_url,
+                  am.package_name, am.apk_url, am.apk_sha256, am.apk_size_bytes, am.apk_filename,
+                  am.play_store_url, am.min_android_version,
+                  ci.is_active, ci.is_public_to_team, ci.allow_downgrade
            FROM catalog_items ci
            LEFT JOIN chrome_extension_meta cm ON cm.item_id = ci.id
+           LEFT JOIN android_app_meta am ON am.item_id = ci.id
            WHERE ci.is_active = 1
+             ${extensionFilter}
            ORDER BY ci.name COLLATE NOCASE ASC, ci.id ASC`,
         )
       : c.env.DB.prepare(
           `SELECT ci.id, ci.type, ci.name, ci.description, ci.version, ci.icon_url, ci.homepage_url,
-                  cm.update_xml_url, cm.crx_url, ci.is_active, ci.is_public_to_team, ci.allow_downgrade
+                  cm.update_xml_url, cm.crx_url,
+                  am.package_name, am.apk_url, am.apk_sha256, am.apk_size_bytes, am.apk_filename,
+                  am.play_store_url, am.min_android_version,
+                  ci.is_active, ci.is_public_to_team, ci.allow_downgrade
            FROM catalog_items ci
            LEFT JOIN chrome_extension_meta cm ON cm.item_id = ci.id
+           LEFT JOIN android_app_meta am ON am.item_id = ci.id
            WHERE ci.is_active = 1
+             ${extensionFilter}
              AND (
                ci.is_public_to_team = 1
                OR ci.id IN (SELECT item_id FROM item_access WHERE email = ?)
@@ -172,6 +198,17 @@ catalogRoutes.get('/', async (c) => {
     homepage_url: row.homepage_url,
     update_xml_url: row.type === 'chrome_extension' ? (row.update_xml_url ?? null) : null,
     crx_url: row.type === 'chrome_extension' ? (row.crx_url ?? null) : null,
+    ...(row.type === 'android_app'
+      ? {
+          package_name: row.package_name ?? null,
+          apk_url: row.apk_url ?? null,
+          apk_sha256: row.apk_sha256 ?? null,
+          apk_size_bytes: row.apk_size_bytes ?? null,
+          apk_filename: row.apk_filename ?? null,
+          play_store_url: row.play_store_url ?? null,
+          min_android_version: row.min_android_version ?? null,
+        }
+      : {}),
     allow_downgrade: row.allow_downgrade === 1,
     artifacts: row.type === 'utility_app' ? (artifactsByItem.get(row.id) ?? []) : [],
     access:
@@ -196,6 +233,13 @@ catalogRoutes.post(
     const user = c.get('user');
 
     const item = await loadItemWithAuthz(c.env.DB, id, user.email, user.role);
+    if (item.type === 'android_app') {
+      throw new AppError(
+        400,
+        'BAD_REQUEST',
+        'Install tickets are not supported for android_app items',
+      );
+    }
     const now = nowEpochSeconds();
     const kid = getSigningKeyId(c.env.SIGNING_KEY_ID);
     const jti = crypto.randomUUID();
